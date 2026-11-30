@@ -592,7 +592,7 @@ func registerTools(server *mcp.Server, appServer *AppServer) {
 	mcp.AddTool(server,
 		&mcp.Tool{
 			Name:        "get_note_stats",
-			Description: "获取自己某篇笔记在创作者中心的数据详情：曝光、观看、封面点击率、平均观看时长、完播率、2 秒退出率、互动，各项的粉丝占比，与同类笔记的对比，按天/按小时趋势，观看来源和观众画像。观看数不足 100 时同类对比、观看来源、观众画像为空（后两项附提示）。",
+			Description: "获取自己某篇笔记在创作者中心的数据详情：曝光、观看、封面点击率、平均观看时长、完播率、2 秒退出率、互动，各项的粉丝占比，与同类笔记的对比，按天/按小时趋势，观看来源和观众画像。曝光、封面点击率和涨粉中的 -1 表示该指标不可用，对应看板的「-」。同类对比、观看来源和观众画像以平台各项实际返回为准。",
 			Annotations: &mcp.ToolAnnotations{
 				Title:        "Get Note Stats",
 				ReadOnlyHint: true,

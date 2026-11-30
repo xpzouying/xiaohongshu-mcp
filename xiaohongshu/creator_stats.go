@@ -26,16 +26,20 @@ const (
 	urlCreatorFans     = "https://creator.xiaohongshu.com/statistics/fans-data"
 	urlCreatorNote     = "https://creator.xiaohongshu.com/statistics/note-detail?noteId="
 
-	apiAccountBase   = "/api/galaxy/v2/creator/datacenter/account/base"
-	apiAccountSource = "/api/galaxy/v2/creator/datacenter/audience/source/account"
-	apiNoteList      = "/api/galaxy/creator/datacenter/note/analyze/list"
-	apiFansOverall   = "/api/galaxy/creator/data/fans/overall_new"
-	apiActiveFans    = "/api/galaxy/creator/data/active_fans_new"
-	apiNoteBase      = "/api/galaxy/creator/datacenter/note/base"
-	apiNoteSource    = "/api/galaxy/creator/datacenter/note/audience/source"
-	apiNoteAudience  = "/api/galaxy/creator/datacenter/note/audience/source/detail"
+	apiAccountBase     = "/api/galaxy/v2/creator/datacenter/account/base"
+	apiAccountSource   = "/api/galaxy/v2/creator/datacenter/audience/source/account"
+	apiNoteList        = "/api/galaxy/creator/datacenter/note/analyze/list"
+	apiFansOverall     = "/api/galaxy/creator/data/fans/overall_new"
+	apiActiveFans      = "/api/galaxy/creator/data/active_fans_new"
+	apiNoteBase        = "/api/galaxy/creator/datacenter/note/base"
+	apiNoteSource      = "/api/galaxy/creator/datacenter/note/audience/source"
+	apiNoteAudience    = "/api/galaxy/creator/datacenter/note/audience/source/detail"
+	apiStatsPermission = "/api/galaxy/creator/datacenter/permission/query"
 
-	creatorPageTimeout = 60 * time.Second
+	creatorPageTimeout     = 60 * time.Second
+	creatorStatsRetryGrace = time.Second
+	statsPermissionPending = 1
+	statsPermissionGranted = 2
 )
 
 // 统计时间统一按北京时间展示，与创作者中心一致。
@@ -98,7 +102,7 @@ type NoteStats struct {
 	Audience  noteAudience               `json:"audience"`
 }
 
-// NoteCompare 「笔记诊断」里与同类笔记的对比，观看数不足 100 时为空。
+// NoteCompare 「笔记诊断」里与同类笔记的对比。
 type NoteCompare struct {
 	Metric  string  `json:"metric"`
 	Value   float64 `json:"value"`
@@ -107,7 +111,7 @@ type NoteCompare struct {
 	Level   string  `json:"level"`
 }
 
-// noteAudience 观看来源 / 观众画像，结构原样透传；观看数不足时只有提示。
+// noteAudience 观看来源或观众画像，平台可能返回无数据提示。
 type noteAudience struct {
 	NoData   bool            `json:"no_data"`
 	Tip      string          `json:"no_data_tip_msg,omitempty"`
@@ -279,72 +283,73 @@ func periodKey(days int) (string, error) {
 // captureAPIs 打开 pageURL，收集页面自己请求的指定接口响应（按 path 精确匹配），
 // 全部到齐后返回 path → 响应体。
 func captureAPIs(ctx context.Context, page *rod.Page, pageURL string, paths ...string) (map[string][]byte, error) {
+	page = page.Context(ctx)
+	pg := page.Timeout(creatorPageTimeout)
+	defer pg.CancelTimeout()
+
 	// 先用未取消的 page 开启 Network：否则 EachEvent 结束时会用已取消的 ctx 关掉 Network
 	// 却记不下状态，同一页面下一次 EachEvent 以为已开启而不再开，收不到任何事件。
-	if err := (proto.NetworkEnable{}).Call(page); err != nil {
+	if err := (proto.NetworkEnable{}).Call(pg); err != nil {
 		return nil, fmt.Errorf("开启网络监听失败: %w", err)
 	}
-	pg := page.Timeout(creatorPageTimeout)
-	p, cancel := pg.WithCancel()
-
-	type response struct {
-		path string
-		body []byte
-	}
-	got := make(chan response, 32)
-	pending := map[proto.NetworkRequestID]string{}
-	wait := p.EachEvent(func(e *proto.NetworkResponseReceived) {
-		if path := matchCreatorAPI(e.Response.URL, paths); path != "" && e.Response.Status == 200 {
-			pending[e.RequestID] = path
-		}
-	}, func(e *proto.NetworkLoadingFinished) {
-		path, ok := pending[e.RequestID]
-		if !ok {
-			return
-		}
-		delete(pending, e.RequestID)
-		res, err := (proto.NetworkGetResponseBody{RequestID: e.RequestID}).Call(p)
-		if err != nil {
-			return
-		}
-		body := []byte(res.Body)
-		if res.Base64Encoded {
-			if body, err = base64.StdEncoding.DecodeString(res.Body); err != nil {
-				return
-			}
-		}
-		// 不阻塞事件循环：同一接口重复请求时多余的响应直接丢弃。
-		select {
-		case got <- response{path, body}:
-		default:
-		}
-	})
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		wait()
-	}()
-	defer func() {
-		cancel()
-		<-done
-	}()
+	got, stop := watchCreatorStatsResponses(pg, append([]string{apiStatsPermission}, paths...))
+	defer stop()
 
 	if err := pg.Navigate(pageURL); err != nil {
 		return nil, fmt.Errorf("打开 %s 失败: %w", pageURL, err)
 	}
 
 	bodies := make(map[string][]byte, len(paths))
+	type requestFailure struct {
+		err        error
+		retryUntil time.Time
+	}
+	failures := make(map[string]requestFailure)
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
 	for len(bodies) < len(paths) {
 		select {
 		case r := <-got:
+			if r.path == apiStatsPermission {
+				if r.err != nil {
+					continue
+				}
+				if err := creatorStatsPermissionResponse(r.body); err != nil {
+					return nil, err
+				}
+				continue
+			}
+			if r.err != nil {
+				if _, succeeded := bodies[r.path]; !succeeded && failures[r.path].err == nil {
+					failures[r.path] = requestFailure{err: r.err, retryUntil: time.Now().Add(creatorStatsRetryGrace)}
+				}
+				continue
+			}
+			delete(failures, r.path)
 			bodies[r.path] = r.body
-		case <-ticker.C:
-			if blocked := CheckPageBlocked(page); blocked != nil {
+		case now := <-ticker.C:
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if blocked := CheckPageBlocked(pg); blocked != nil {
 				return nil, blocked
 			}
+			if err := checkCreatorStatsPermissionPage(pg); err != nil {
+				return nil, err
+			}
+			for _, path := range paths {
+				failure, failed := failures[path]
+				if failed && !now.Before(failure.retryUntil) {
+					if onCreatorLogin(pg) {
+						return nil, errors.ErrLoginRequired
+					}
+					return nil, fmt.Errorf("创作者中心统计接口 %s 失败: %w", path, failure.err)
+				}
+			}
 		case <-pg.GetContext().Done():
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			// 创作者中心未登录时停在自己的 /login，而不是主站的 /website-login。
 			if onCreatorLogin(page) {
 				return nil, errors.ErrLoginRequired
@@ -359,7 +364,118 @@ func captureAPIs(ctx context.Context, page *rod.Page, pageURL string, paths ...s
 		}
 	}
 	humanize.Delay(ctx, humanize.Reading)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	return bodies, nil
+}
+
+type creatorStatsResponse struct {
+	path string
+	body []byte
+	err  error
+}
+
+// watchCreatorStatsResponses 跟踪页面发出的统计请求，包括尚未收到响应就失败的请求。
+func watchCreatorStatsResponses(page *rod.Page, paths []string) (<-chan creatorStatsResponse, func()) {
+	p, cancel := page.WithCancel()
+	responses := make(chan creatorStatsResponse, 32)
+	requests := make(map[proto.NetworkRequestID]string)
+	send := func(response creatorStatsResponse) {
+		select {
+		case responses <- response:
+		case <-p.GetContext().Done():
+		}
+	}
+
+	wait := p.EachEvent(func(e *proto.NetworkRequestWillBeSent) {
+		// 重定向会复用请求 ID，按新地址重新匹配。
+		path := matchCreatorAPI(e.Request.URL, paths)
+		if path == "" || e.Request.Method == "OPTIONS" {
+			delete(requests, e.RequestID)
+			return
+		}
+		requests[e.RequestID] = path
+	}, func(e *proto.NetworkResponseReceived) {
+		if path := requests[e.RequestID]; path != "" && e.Response.Status != 200 {
+			delete(requests, e.RequestID)
+			send(creatorStatsResponse{path: path, err: fmt.Errorf("HTTP %d", e.Response.Status)})
+		}
+	}, func(e *proto.NetworkLoadingFinished) {
+		if path := requests[e.RequestID]; path != "" {
+			delete(requests, e.RequestID)
+			body, err := readCreatorStatsResponse(p, e.RequestID)
+			send(creatorStatsResponse{path: path, body: body, err: err})
+		}
+	}, func(e *proto.NetworkLoadingFailed) {
+		if path := requests[e.RequestID]; path != "" {
+			delete(requests, e.RequestID)
+			send(creatorStatsResponse{path: path, err: fmt.Errorf("统计请求未完成: %s", e.ErrorText)})
+		}
+	})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		wait()
+	}()
+	return responses, func() { cancel(); <-done }
+}
+
+func readCreatorStatsResponse(page *rod.Page, requestID proto.NetworkRequestID) ([]byte, error) {
+	response, err := (proto.NetworkGetResponseBody{RequestID: requestID}).Call(page)
+	if err != nil {
+		return nil, fmt.Errorf("读取统计响应失败: %w", err)
+	}
+	if !response.Base64Encoded {
+		return []byte(response.Body), nil
+	}
+	body, err := base64.StdEncoding.DecodeString(response.Body)
+	if err != nil {
+		return nil, fmt.Errorf("解码统计响应失败: %w", err)
+	}
+	return body, nil
+}
+
+func creatorStatsPermissionResponse(body []byte) error {
+	var permission struct {
+		Status int    `json:"status"`
+		Tip    string `json:"tip_msg"`
+	}
+	if err := apiData(body, apiStatsPermission, &permission); err != nil {
+		return nil
+	}
+	switch permission.Status {
+	case statsPermissionPending:
+		return errors.ErrCreatorStatsPermissionPending
+	case statsPermissionGranted:
+		return nil
+	default:
+		return creatorStatsPermissionError(permission.Tip)
+	}
+}
+
+// 页面未发出权限查询时，使用已显示的拒绝理由。
+func checkCreatorStatsPermissionPage(page *rod.Page) error {
+	found, body, err := page.Has("body")
+	if err != nil || !found {
+		return nil
+	}
+	text, err := body.Text()
+	if err != nil || !strings.Contains(text, "暂无访问权限") {
+		return nil
+	}
+	return creatorStatsPermissionError(text)
+}
+
+func creatorStatsPermissionError(message string) error {
+	switch {
+	case strings.Contains(message, "数据权限申请中"), strings.Contains(message, "已为您申请数据权限"):
+		return errors.ErrCreatorStatsPermissionPending
+	case strings.Contains(message, "未开通数据权限"):
+		return errors.ErrCreatorStatsPermissionRequired
+	default:
+		return nil
+	}
 }
 
 func matchCreatorAPI(raw string, paths []string) string {
@@ -380,13 +496,13 @@ func onCreatorLogin(page *rod.Page) bool {
 }
 
 // apiData 解开 {success, msg, data} 外壳。
-func apiData(bodies map[string][]byte, path string, v any) error {
+func apiData(body []byte, path string, v any) error {
 	var env struct {
 		Success bool            `json:"success"`
 		Msg     string          `json:"msg"`
 		Data    json.RawMessage `json:"data"`
 	}
-	if err := json.Unmarshal(bodies[path], &env); err != nil {
+	if err := json.Unmarshal(body, &env); err != nil {
 		return fmt.Errorf("解析 %s 失败: %w", path, err)
 	}
 	if !env.Success {
@@ -398,22 +514,40 @@ func apiData(bodies map[string][]byte, path string, v any) error {
 	return nil
 }
 
-func buildCreatorStats(period string, bodies map[string][]byte) (*CreatorStats, error) {
-	var account, acc map[string]json.RawMessage
-	if err := apiData(bodies, apiAccountBase, &account); err != nil {
-		return nil, err
+// apiPeriodData 读取请求的统计周期，保留空列表并报告缺失或格式错误。
+func apiPeriodData(body []byte, path, period string, v any) error {
+	var periods map[string]json.RawMessage
+	if err := apiData(body, path, &periods); err != nil {
+		return err
 	}
-	_ = json.Unmarshal(account[period], &acc)
+	data := periods[period]
+	if len(data) == 0 || string(data) == "null" {
+		return fmt.Errorf("%s 缺少 %s 周期数据", path, period)
+	}
+	if err := json.Unmarshal(data, v); err != nil {
+		return fmt.Errorf("解析 %s 的 %s 周期数据失败: %w", path, period, err)
+	}
+	return nil
+}
 
-	var sources map[string]json.RawMessage
-	if err := apiData(bodies, apiAccountSource, &sources); err != nil {
+func buildCreatorStats(period string, bodies map[string][]byte) (*CreatorStats, error) {
+	var acc map[string]json.RawMessage
+	if err := apiPeriodData(bodies[apiAccountBase], apiAccountBase, period, &acc); err != nil {
 		return nil, err
 	}
+
+	var begin, end int64
+	if json.Unmarshal(acc["begin_time"], &begin) != nil || json.Unmarshal(acc["end_time"], &end) != nil || begin <= 0 || end < begin {
+		return nil, fmt.Errorf("%s 的 %s 周期缺少有效的统计起止时间", apiAccountBase, period)
+	}
+
 	var sourceItems []struct {
 		Title string  `json:"title"`
 		Value float64 `json:"value"`
 	}
-	_ = json.Unmarshal(sources[period], &sourceItems)
+	if err := apiPeriodData(bodies[apiAccountSource], apiAccountSource, period, &sourceItems); err != nil {
+		return nil, err
+	}
 
 	var noteList struct {
 		Total int `json:"total"`
@@ -433,31 +567,23 @@ func buildCreatorStats(period string, bodies map[string][]byte) (*CreatorStats, 
 			Danmaku        int     `json:"danmaku_count"`
 		} `json:"note_infos"`
 	}
-	if err := apiData(bodies, apiNoteList, &noteList); err != nil {
+	if err := apiData(bodies[apiNoteList], apiNoteList, &noteList); err != nil {
 		return nil, err
 	}
 
-	var fans map[string]json.RawMessage
-	if err := apiData(bodies, apiFansOverall, &fans); err != nil {
-		return nil, err
-	}
 	var fansPeriod map[string]json.RawMessage
-	_ = json.Unmarshal(fans[period], &fansPeriod)
-
-	var active map[string]json.RawMessage
-	if err := apiData(bodies, apiActiveFans, &active); err != nil {
+	if err := apiPeriodData(bodies[apiFansOverall], apiFansOverall, period, &fansPeriod); err != nil {
 		return nil, err
 	}
+
 	var activeItems []struct {
 		UserID string `json:"user_id"`
 		Name   string `json:"name"`
 		Count  int    `json:"count"`
 	}
-	_ = json.Unmarshal(active[period], &activeItems)
-
-	var begin, end int64
-	_ = json.Unmarshal(acc["begin_time"], &begin)
-	_ = json.Unmarshal(acc["end_time"], &end)
+	if err := apiPeriodData(bodies[apiActiveFans], apiActiveFans, period, &activeItems); err != nil {
+		return nil, err
+	}
 
 	stats := &CreatorStats{
 		Period:     formatMs(begin, time.DateOnly) + " 至 " + formatMs(end, time.DateOnly),
@@ -504,7 +630,7 @@ func buildCreatorStats(period string, bodies map[string][]byte) (*CreatorStats, 
 
 func buildNoteStats(bodies map[string][]byte) (*NoteStats, error) {
 	var base map[string]json.RawMessage
-	if err := apiData(bodies, apiNoteBase, &base); err != nil {
+	if err := apiData(bodies[apiNoteBase], apiNoteBase, &base); err != nil {
 		return nil, err
 	}
 	var info struct {
@@ -516,7 +642,12 @@ func buildNoteStats(bodies map[string][]byte) (*NoteStats, error) {
 			Name string `json:"name"`
 		} `json:"tags"`
 	}
-	_ = json.Unmarshal(base["note_info"], &info)
+	if err := json.Unmarshal(base["note_info"], &info); err != nil {
+		return nil, fmt.Errorf("解析笔记 note_info 失败: %w", err)
+	}
+	if info.ID == "" {
+		return nil, fmt.Errorf("笔记 note_info 缺少 ID")
+	}
 	var compare []struct {
 		Quota   string  `json:"quota"`
 		Count   float64 `json:"count"`
@@ -555,10 +686,10 @@ func buildNoteStats(bodies map[string][]byte) (*NoteStats, error) {
 		}
 		stats.Compare = append(stats.Compare, NoteCompare{Metric: label, Value: c.Count, Median: c.Median, Summary: c.Summary, Level: c.Level})
 	}
-	if err := apiData(bodies, apiNoteSource, &stats.Sources); err != nil {
+	if err := apiData(bodies[apiNoteSource], apiNoteSource, &stats.Sources); err != nil {
 		return nil, err
 	}
-	if err := apiData(bodies, apiNoteAudience, &stats.Audience); err != nil {
+	if err := apiData(bodies[apiNoteAudience], apiNoteAudience, &stats.Audience); err != nil {
 		return nil, err
 	}
 	return stats, nil
