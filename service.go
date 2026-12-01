@@ -112,7 +112,6 @@ func (s *XiaohongshuService) CheckLoginStatus(ctx context.Context) (*LoginStatus
 	defer b.Close()
 
 	page := b.NewPage()
-	defer page.Close()
 
 	loginAction := xiaohongshu.NewLogin(page)
 
@@ -284,7 +283,6 @@ func (s *XiaohongshuService) publishContent(ctx context.Context, content xiaohon
 	defer b.Close()
 
 	page := b.NewPage()
-	defer page.Close()
 
 	action, err := xiaohongshu.NewPublishImageAction(page)
 	if err != nil {
@@ -365,7 +363,6 @@ func (s *XiaohongshuService) publishVideo(ctx context.Context, content xiaohongs
 	defer b.Close()
 
 	page := b.NewPage()
-	defer page.Close()
 
 	action, err := xiaohongshu.NewPublishVideoAction(page)
 	if err != nil {
@@ -381,7 +378,6 @@ func (s *XiaohongshuService) ListFeeds(ctx context.Context) (*FeedsListResponse,
 	defer b.Close()
 
 	page := b.NewPage()
-	defer page.Close()
 
 	action := xiaohongshu.NewFeedsListAction(page)
 
@@ -404,7 +400,6 @@ func (s *XiaohongshuService) SearchFeeds(ctx context.Context, keyword string, fi
 	defer b.Close()
 
 	page := b.NewPage()
-	defer page.Close()
 
 	action := xiaohongshu.NewSearchAction(page)
 
@@ -432,7 +427,6 @@ func (s *XiaohongshuService) GetFeedDetailWithConfig(ctx context.Context, feedID
 	defer b.Close()
 
 	page := b.NewPage()
-	defer page.Close()
 
 	action := xiaohongshu.NewFeedDetailAction(page)
 
@@ -460,7 +454,6 @@ func (s *XiaohongshuService) UserProfile(ctx context.Context, userID, xsecToken,
 	defer b.Close()
 
 	page := b.NewPage()
-	defer page.Close()
 
 	action := xiaohongshu.NewUserProfileAction(page)
 
@@ -484,7 +477,6 @@ func (s *XiaohongshuService) PostCommentToFeed(ctx context.Context, feedID, xsec
 	defer b.Close()
 
 	page := b.NewPage()
-	defer page.Close()
 
 	action := xiaohongshu.NewCommentFeedAction(page)
 
@@ -501,7 +493,6 @@ func (s *XiaohongshuService) LikeFeed(ctx context.Context, feedID, xsecToken str
 	defer b.Close()
 
 	page := b.NewPage()
-	defer page.Close()
 
 	action := xiaohongshu.NewLikeAction(page)
 	if err := action.Like(ctx, feedID, xsecToken); err != nil {
@@ -516,7 +507,6 @@ func (s *XiaohongshuService) UnlikeFeed(ctx context.Context, feedID, xsecToken s
 	defer b.Close()
 
 	page := b.NewPage()
-	defer page.Close()
 
 	action := xiaohongshu.NewLikeAction(page)
 	if err := action.Unlike(ctx, feedID, xsecToken); err != nil {
@@ -531,7 +521,6 @@ func (s *XiaohongshuService) FavoriteFeed(ctx context.Context, feedID, xsecToken
 	defer b.Close()
 
 	page := b.NewPage()
-	defer page.Close()
 
 	action := xiaohongshu.NewFavoriteAction(page)
 	if err := action.Favorite(ctx, feedID, xsecToken); err != nil {
@@ -546,7 +535,6 @@ func (s *XiaohongshuService) UnfavoriteFeed(ctx context.Context, feedID, xsecTok
 	defer b.Close()
 
 	page := b.NewPage()
-	defer page.Close()
 
 	action := xiaohongshu.NewFavoriteAction(page)
 	if err := action.Unfavorite(ctx, feedID, xsecToken); err != nil {
@@ -561,7 +549,6 @@ func (s *XiaohongshuService) ReplyCommentToFeed(ctx context.Context, feedID, xse
 	defer b.Close()
 
 	page := b.NewPage()
-	defer page.Close()
 
 	action := xiaohongshu.NewCommentFeedAction(page)
 
@@ -584,7 +571,6 @@ func (s *XiaohongshuService) GetUnreadCount(ctx context.Context) (*xiaohongshu.N
 	defer b.Close()
 
 	page := b.NewPage()
-	defer page.Close()
 
 	return xiaohongshu.NewNotificationAction(page).UnreadCount(ctx)
 }
@@ -600,7 +586,6 @@ func (s *XiaohongshuService) ListNotifications(ctx context.Context, tab string, 
 	defer b.Close()
 
 	page := b.NewPage()
-	defer page.Close()
 
 	return xiaohongshu.NewNotificationAction(page).List(ctx, parsed, limit)
 }
@@ -611,7 +596,6 @@ func (s *XiaohongshuService) GetCreatorStats(ctx context.Context, days int) (*xi
 	defer b.Close()
 
 	page := b.NewPage()
-	defer page.Close()
 
 	return xiaohongshu.NewCreatorStatsAction(page).Overview(ctx, days)
 }
@@ -622,7 +606,6 @@ func (s *XiaohongshuService) GetNoteStats(ctx context.Context, noteID string) (*
 	defer b.Close()
 
 	page := b.NewPage()
-	defer page.Close()
 
 	return xiaohongshu.NewCreatorStatsAction(page).Note(ctx, noteID)
 }
@@ -633,7 +616,6 @@ func (s *XiaohongshuService) LikeNotification(ctx context.Context, commentID str
 	defer b.Close()
 
 	page := b.NewPage()
-	defer page.Close()
 
 	return xiaohongshu.NewNotificationAction(page).Like(ctx, commentID, unlike)
 }
@@ -644,11 +626,12 @@ func (s *XiaohongshuService) ReplyNotification(ctx context.Context, commentID, c
 	defer b.Close()
 
 	page := b.NewPage()
-	defer page.Close()
 
 	return xiaohongshu.NewNotificationAction(page).Reply(ctx, commentID, content)
 }
 
+// 不要再 defer page.Close()：rod 的 Page.Close 用不带超时的 ctx 等 TargetDestroyed，
+// 页面卡住时会永远等下去，b.Close() 就轮不到执行（#932）。
 func newBrowser() *headless_browser.Browser {
 	return browser.NewBrowser(configs.IsHeadless(),
 		browser.WithFingerprintSeed(configs.FingerprintSeed()),
@@ -677,7 +660,6 @@ func withBrowserPage(fn func(*rod.Page) error) error {
 	defer b.Close()
 
 	page := b.NewPage()
-	defer page.Close()
 
 	return fn(page)
 }
