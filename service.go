@@ -630,7 +630,6 @@ func (s *XiaohongshuService) ReplyNotification(ctx context.Context, commentID, c
 	return xiaohongshu.NewNotificationAction(page).Reply(ctx, commentID, content)
 }
 
-// newBrowser 每次调用新起一个浏览器。调用方只需 defer b.Close()，它会连页面一起关。
 // 不要再 defer page.Close()：rod 的 Page.Close 用不带超时的 ctx 等 TargetDestroyed，
 // 页面卡住时会永远等下去，b.Close() 就轮不到执行（#932）。
 func newBrowser() *headless_browser.Browser {
