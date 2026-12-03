@@ -99,6 +99,7 @@ func (f *FeedDetailAction) GetFeedDetailWithConfig(ctx context.Context, feedID, 
 	config = config.normalize()
 
 	page := f.page.Context(ctx).Timeout(10 * time.Minute)
+	defer closeTabWhenDone(page)()
 	url := makeFeedDetailURL(feedID, xsecToken)
 
 	logrus.Infof("打开 feed 详情页: %s", url)
@@ -141,6 +142,22 @@ func (f *FeedDetailAction) GetFeedDetailWithConfig(ctx context.Context, feedID, 
 	}
 
 	return f.extractFeedDetail(page, feedID)
+}
+
+// closeTabWhenDone 在 page 的 context 结束（超时或取消）时关掉标签页，返回的函数用于正常结束时撤销。
+//
+// rod 的 Mouse 绑定在建页时的那个 *rod.Page 上，Context()/Timeout() 克隆出的页面管不到它。
+// 滚轮、指针移动要等渲染进程回 ack，渲染进程卡住时这些调用会无视截止时间一直等。
+// 标签页关掉后 rod 会取消原页面的 context，卡住的调用随之返回。
+func closeTabWhenDone(page *rod.Page) (stop func() bool) {
+	ctx := page.GetContext()
+	return context.AfterFunc(ctx, func() {
+		logrus.Warnf("详情页 context 已结束（%v），关闭标签页", ctx.Err())
+		_, err := proto.TargetCloseTarget{TargetID: page.TargetID}.Call(page.Browser().Timeout(10 * time.Second))
+		if err != nil {
+			logrus.Warnf("关闭标签页失败: %v", err)
+		}
+	})
 }
 
 // ========== 评论加载器 ==========
