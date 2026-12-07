@@ -1087,7 +1087,7 @@ Thanks to all friends who have contributed to this project! (In no particular or
     <tr>
       <td align="center" valign="top" width="14.28%"><a href="https://github.com/SkySlity"><img src="https://avatars.githubusercontent.com/u/52128805?v=4&size=100" width="100px" height="100px" alt="SkySlity"/><br /><sub><b>SkySlity</b></sub></a><br /><a href="https://github.com/xpzouying/xiaohongshu-mcp/commits?author=SkySlity" title="Code">💻</a></td>
       <td align="center" valign="top" width="14.28%"><a href="https://github.com/Ridotto"><img src="https://avatars.githubusercontent.com/u/263834524?v=4&size=100" width="100px" height="100px" alt="Ridotto"/><br /><sub><b>Ridotto</b></sub></a><br /><a href="https://github.com/xpzouying/xiaohongshu-mcp/commits?author=Ridotto" title="Code">💻</a></td>
-      <td align="center" valign="top" width="14.28%"><a href="https://github.com/BukeLy"><img src="https://avatars.githubusercontent.com/u/19304666?v=4&size=100" width="100px" height="100px" alt="Bukely_"/><br /><sub><b>Bukely_</b></sub></a><br /><a href="https://github.com/xpzouying/xiaohongshu-mcp/commits?author=BukeLy" title="Code">💻</a></td>
+      <td align="center" valign="top" width="14.28%"><a href="https://github.com/BukeLy"><img src="https://avatars.githubusercontent.com/u/19304666?v=4&size=100" width="100px" height="100px" alt="Bukely_"/><br /><sub><b>Bukely_</b></sub></a><br /><a href="https://github.com/xpzouying/xiaohongshu-mcp/commits?author=BukeLy" title="Code">💻</a> <a href="https://github.com/xpzouying/xiaohongshu-mcp/issues?q=author%3ABukeLy" title="Bug reports">🐛</a></td>
     </tr>
   </tbody>
 </table>
