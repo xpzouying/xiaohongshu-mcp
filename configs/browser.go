@@ -3,6 +3,7 @@ package configs
 import (
 	"os"
 	"strconv"
+	"strings"
 
 	"github.com/sirupsen/logrus"
 )
@@ -58,4 +59,9 @@ func Proxy() string {
 // ProxyFromEnv 从 XHS_PROXY 环境变量读取代理地址。env 读取集中在配置层。
 func ProxyFromEnv() string {
 	return os.Getenv("XHS_PROXY")
+}
+
+// BrowserCDPURL 返回由用户管理的 Chromium 调试地址。
+func BrowserCDPURL() string {
+	return strings.TrimSpace(os.Getenv("XHS_BROWSER_CDP_URL"))
 }
