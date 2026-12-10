@@ -149,7 +149,7 @@ func (f *CommentFeedAction) ReplyToComment(ctx context.Context, feedID, xsecToke
 		return fmt.Errorf("无法找到回复按钮: %w", err)
 	}
 
-	if err := humanize.Click(replyBtn); err != nil {
+	if err := clickReplyButton(page, replyBtn); err != nil {
 		return fmt.Errorf("点击回复按钮失败: %w", err)
 	}
 
@@ -188,6 +188,23 @@ func (f *CommentFeedAction) ReplyToComment(ctx context.Context, feedID, xsecToke
 
 	logrus.Infof("回复评论成功并已确认")
 	return nil
+}
+
+const replyClickTimeout = 10 * time.Second
+
+// clickReplyButton 先把指针移到笔记图片区再点：指针留在评论区时可能悬停在
+// 别人的昵称上，小红书弹出的用户卡片会盖住回复按钮，指针不离开就不会收起。
+func clickReplyButton(page *rod.Page, replyBtn *rod.Element) error {
+	if has, media, err := page.Has(".media-container"); err == nil && has {
+		if shape, err := media.Shape(); err == nil && len(shape.Quads) > 0 {
+			q := shape.Quads[0]
+			_ = humanize.MoveInto(page, humanize.Rect{Left: q[0], Top: q[1], Right: q[4], Bottom: q[5]})
+		}
+	}
+
+	btn := replyBtn.Timeout(replyClickTimeout)
+	defer btn.CancelTimeout()
+	return humanize.Click(btn)
 }
 
 // findCommentElement 滚动查找指定评论：提供 commentID 时精确匹配，仅未提供时按 userID 匹配。
@@ -271,8 +288,8 @@ func findCommentElement(ctx context.Context, page *rod.Page, commentID, userID s
 }
 
 // lookupComment 在当前已渲染的评论里查找目标，找不到返回 nil。
-// 查找限时 2 秒。rod 的元素沿用查找时的 context，找到后要绑回 page，
-// 否则之后的滚动和点击也只能在这 2 秒内完成。
+// rod 的元素沿用查找时的 context，找到后要绑回 page，
+// 否则之后的滚动和点击也受查找时限约束。
 func lookupComment(page *rod.Page, commentID, userID string) *rod.Element {
 	el := findComment(page, commentID, userID)
 	if el == nil {
@@ -286,17 +303,19 @@ func lookupComment(page *rod.Page, commentID, userID string) *rod.Element {
 	return el
 }
 
+const commentLookupTimeout = 2 * time.Second
+
 func findComment(page *rod.Page, commentID, userID string) *rod.Element {
 	return lookupCommentTarget(commentID, userID,
 		func(id string) *rod.Element {
-			if el, err := page.Timeout(2 * time.Second).Element(fmt.Sprintf("#comment-%s", id)); err == nil {
+			if el, err := page.Timeout(commentLookupTimeout).Element(fmt.Sprintf("#comment-%s", id)); err == nil {
 				return el
 			}
 			return nil
 		},
 		func(id string) *rod.Element {
 			// 一级和二级评论都带 .comment-item；.parent-comment 会把整个楼层一起匹配上。
-			elements, err := page.Timeout(2 * time.Second).Elements(".comment-item")
+			elements, err := page.Timeout(commentLookupTimeout).Elements(".comment-item")
 			if err != nil {
 				return nil
 			}

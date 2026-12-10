@@ -10,7 +10,6 @@ import (
 	"github.com/xpzouying/xiaohongshu-mcp/humanize"
 )
 
-// 找到评论后过了查找的 2 秒时限，仍能找到并点中回复按钮。
 func TestLookupCommentOutlivesSearchTimeoutLocal(t *testing.T) {
 	b := newSearchFixtureBrowser(t)
 	for _, tc := range []struct {
@@ -34,11 +33,43 @@ func TestLookupCommentOutlivesSearchTimeoutLocal(t *testing.T) {
 			el := lookupComment(page, tc.commentID, tc.userID)
 			require.NotNil(t, el)
 
-			time.Sleep(2500 * time.Millisecond)
+			time.Sleep(commentLookupTimeout + 500*time.Millisecond)
 			btn, err := el.Element(".right .interactions .reply")
 			require.NoError(t, err)
 			require.NoError(t, humanize.Click(btn))
 			require.Equal(t, "1", page.MustEval(`() => document.body.dataset.replied`).Str())
 		})
 	}
+}
+
+// 指针停在别人昵称上弹出用户卡片、盖住回复按钮时，仍能点中回复按钮。
+func TestClickReplyButtonUnderHoverCardLocal(t *testing.T) {
+	b := newSearchFixtureBrowser(t)
+	page := b.MustPage("about:blank").Timeout(30 * time.Second)
+	defer page.Close()
+	page.MustSetDocumentContent(`
+		<div class="media-container" style="position:absolute;left:0;top:0;width:300px;height:500px"></div>
+		<div style="position:absolute;left:320px;top:0;width:400px">
+			<a class="name" style="display:block;height:20px">昵称</a>
+			<div style="height:120px"></div>
+			<button class="reply" style="width:60px;height:24px"
+				onclick="document.body.dataset.replied = '1'">回复</button>
+		</div>
+		<div class="card" style="display:none;position:absolute;left:320px;top:24px;width:300px;height:200px;background:#fff">用户卡片</div>`)
+	page.MustEval(`() => {
+		const name = document.querySelector('.name'), card = document.querySelector('.card');
+		let timer;
+		const show = () => { clearTimeout(timer); timer = setTimeout(() => card.style.display = 'block', 300); };
+		const hide = () => { clearTimeout(timer); timer = setTimeout(() => card.style.display = 'none', 300); };
+		name.onmouseenter = show;
+		card.onmouseenter = () => clearTimeout(timer);
+		name.onmouseleave = hide;
+		card.onmouseleave = hide;
+	}`)
+
+	page.Mouse.MustMoveTo(360, 10)
+	page.MustWait(`() => document.querySelector('.card').style.display === 'block'`)
+
+	require.NoError(t, clickReplyButton(page, page.MustElement(".reply")))
+	require.Equal(t, "1", page.MustEval(`() => document.body.dataset.replied`).Str())
 }
