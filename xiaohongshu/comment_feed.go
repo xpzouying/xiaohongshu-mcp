@@ -2,10 +2,13 @@ package xiaohongshu
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/go-rod/rod"
+	"github.com/go-rod/rod/lib/proto"
 	"github.com/sirupsen/logrus"
 	"github.com/xpzouying/xiaohongshu-mcp/humanize"
 )
@@ -192,19 +195,40 @@ func (f *CommentFeedAction) ReplyToComment(ctx context.Context, feedID, xsecToke
 
 const replyClickTimeout = 10 * time.Second
 
-// clickReplyButton 先把指针移到笔记图片区再点：指针留在评论区时可能悬停在
-// 别人的昵称上，小红书弹出的用户卡片会盖住回复按钮，指针不离开就不会收起。
+// clickReplyButton 点评论的回复按钮。指针在头像或昵称上停留时，小红书会弹出用户卡片
+// 盖住附近的回复按钮，指针停在卡片上时卡片不收起。所以先把指针停到图片区、与按钮同高，
+// 再沿按钮所在那一行移过去，不经过头像和昵称；仍被盖住就退回去再试，直到限时用完。
 func clickReplyButton(page *rod.Page, replyBtn *rod.Element) error {
-	if has, media, err := page.Has(".media-container"); err == nil && has {
-		if shape, err := media.Shape(); err == nil && len(shape.Quads) > 0 {
-			q := shape.Quads[0]
-			_ = humanize.MoveInto(page, humanize.Rect{Left: q[0], Top: q[1], Right: q[4], Bottom: q[5]})
-		}
-	}
-
 	btn := replyBtn.Timeout(replyClickTimeout)
 	defer btn.CancelTimeout()
-	return humanize.Click(btn)
+
+	for {
+		parkPointerBeside(page, btn)
+		if err := humanize.Click(btn); !errors.Is(err, humanize.ErrCovered) {
+			return err
+		}
+	}
+}
+
+// parkPointerBeside 把指针移到笔记图片区内、与 el 同一高度的位置。
+func parkPointerBeside(page *rod.Page, el *rod.Element) {
+	has, media, err := page.Has(".media-container")
+	if err != nil || !has {
+		return
+	}
+	m, err := media.Shape()
+	if err != nil || len(m.Quads) == 0 {
+		return
+	}
+	b, err := el.Shape()
+	if err != nil || len(b.Quads) == 0 {
+		return
+	}
+
+	const margin = 12
+	mq, bq := m.Quads[0], b.Quads[0]
+	y := math.Min(math.Max((bq[1]+bq[5])/2, mq[1]+margin), mq[5]-margin)
+	_ = humanize.MoveTo(page, proto.Point{X: mq[4] - margin, Y: y})
 }
 
 // findCommentElement 滚动查找指定评论：提供 commentID 时精确匹配，仅未提供时按 userID 匹配。

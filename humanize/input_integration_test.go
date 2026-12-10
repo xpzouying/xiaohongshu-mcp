@@ -5,6 +5,7 @@ package humanize
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -323,5 +324,40 @@ func TestMoveStaysInsideBounds(t *testing.T) {
 		if p[0] < bounds.Left || p[0] > bounds.Right || p[1] < bounds.Top || p[1] > bounds.Bottom {
 			t.Errorf("落点 (%.0f,%.0f) 超出限制范围", p[0], p[1])
 		}
+	}
+}
+
+// 指针移到目标上时弹出浮层盖住目标：应当不按下，返回 ErrCovered。
+const popupCoverHTML = `<body style="margin:0;width:800px;height:600px">
+<button id="target" style="position:absolute;left:300px;top:300px;width:96px;height:40px">x</button>
+<a id="popup" href="#" style="display:none;position:absolute;left:250px;top:250px;width:200px;height:140px;background:#fff">card</a>
+<script>
+window.HIT = [];
+document.addEventListener('click', e => { e.preventDefault(); window.HIT.push(e.target.id); }, true);
+document.getElementById('target').addEventListener('mouseenter', () => {
+  document.getElementById('popup').style.display = 'block';
+});
+</script></body>`
+
+func TestClickRefusesCoveredPoint(t *testing.T) {
+	bin, err := browser.EnsureBrowser()
+	if err != nil {
+		t.Skipf("SKIP: 浏览器不可用: %v", err)
+	}
+
+	u := launcher.New().Bin(bin).Headless(true).MustLaunch()
+	b := rod.New().ControlURL(u).MustConnect()
+	defer b.MustClose()
+
+	page := b.MustPage("about:blank")
+	page.MustWaitLoad()
+	page.MustSetDocumentContent(popupCoverHTML)
+
+	err = Click(page.Timeout(10 * time.Second).MustElement("#target"))
+	if !errors.Is(err, ErrCovered) {
+		t.Fatalf("应返回 ErrCovered，实际: %v", err)
+	}
+	if hits := page.MustEval(`() => window.HIT.join(',')`).Str(); hits != "" {
+		t.Errorf("不应有任何点击，实际点到: %s", hits)
 	}
 }
