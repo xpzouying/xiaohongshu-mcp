@@ -134,8 +134,37 @@ func Click(elem *rod.Element) error {
 	if err := stillOn(elem, target); err != nil {
 		return err
 	}
+	if err := hitsElement(elem, target); err != nil {
+		return err
+	}
 
 	return pressAndRelease(mouse)
+}
+
+// ErrCovered 按下前落点被其他元素盖住。
+var ErrCovered = errors.New("落点被其他元素遮挡")
+
+// hitsElement 确认落点上最上层的是 elem 自身或其子元素。
+// 指针移动途中页面可能弹出悬浮层，按下去会点到浮层。
+func hitsElement(elem *rod.Element, pt proto.Point) error {
+	page := elem.Page()
+	metrics, err := proto.PageGetLayoutMetrics{}.Call(page)
+	if err != nil {
+		return err
+	}
+	vp := metrics.CSSLayoutViewport
+	hit, err := page.ElementFromPoint(int(pt.X)+vp.PageX, int(pt.Y)+vp.PageY)
+	if err != nil {
+		return err
+	}
+	inside, err := elem.ContainsElement(hit)
+	if err != nil {
+		return err
+	}
+	if !inside {
+		return ErrCovered
+	}
+	return nil
 }
 
 // quadRect 取 quad 的外接矩形。

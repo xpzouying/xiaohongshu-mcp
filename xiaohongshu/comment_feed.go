@@ -2,10 +2,13 @@ package xiaohongshu
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/go-rod/rod"
+	"github.com/go-rod/rod/lib/proto"
 	"github.com/sirupsen/logrus"
 	"github.com/xpzouying/xiaohongshu-mcp/humanize"
 )
@@ -149,7 +152,7 @@ func (f *CommentFeedAction) ReplyToComment(ctx context.Context, feedID, xsecToke
 		return fmt.Errorf("无法找到回复按钮: %w", err)
 	}
 
-	if err := humanize.Click(replyBtn); err != nil {
+	if err := clickReplyButton(page, replyBtn); err != nil {
 		return fmt.Errorf("点击回复按钮失败: %w", err)
 	}
 
@@ -188,6 +191,44 @@ func (f *CommentFeedAction) ReplyToComment(ctx context.Context, feedID, xsecToke
 
 	logrus.Infof("回复评论成功并已确认")
 	return nil
+}
+
+const replyClickTimeout = 10 * time.Second
+
+// clickReplyButton 点评论的回复按钮。指针在头像或昵称上停留时，小红书会弹出用户卡片
+// 盖住附近的回复按钮，指针停在卡片上时卡片不收起。所以先把指针停到图片区、与按钮同高，
+// 再沿按钮所在那一行移过去，不经过头像和昵称；仍被盖住就退回去再试，直到限时用完。
+func clickReplyButton(page *rod.Page, replyBtn *rod.Element) error {
+	btn := replyBtn.Timeout(replyClickTimeout)
+	defer btn.CancelTimeout()
+
+	for {
+		parkPointerBeside(page, btn)
+		if err := humanize.Click(btn); !errors.Is(err, humanize.ErrCovered) {
+			return err
+		}
+	}
+}
+
+// parkPointerBeside 把指针移到笔记图片区内、与 el 同一高度的位置。
+func parkPointerBeside(page *rod.Page, el *rod.Element) {
+	has, media, err := page.Has(".media-container")
+	if err != nil || !has {
+		return
+	}
+	m, err := media.Shape()
+	if err != nil || len(m.Quads) == 0 {
+		return
+	}
+	b, err := el.Shape()
+	if err != nil || len(b.Quads) == 0 {
+		return
+	}
+
+	const margin = 12
+	mq, bq := m.Quads[0], b.Quads[0]
+	y := math.Min(math.Max((bq[1]+bq[5])/2, mq[1]+margin), mq[5]-margin)
+	_ = humanize.MoveTo(page, proto.Point{X: mq[4] - margin, Y: y})
 }
 
 // findCommentElement 滚动查找指定评论：提供 commentID 时精确匹配，仅未提供时按 userID 匹配。
@@ -271,17 +312,34 @@ func findCommentElement(ctx context.Context, page *rod.Page, commentID, userID s
 }
 
 // lookupComment 在当前已渲染的评论里查找目标，找不到返回 nil。
+// rod 的元素沿用查找时的 context，找到后要绑回 page，
+// 否则之后的滚动和点击也受查找时限约束。
 func lookupComment(page *rod.Page, commentID, userID string) *rod.Element {
+	el := findComment(page, commentID, userID)
+	if el == nil {
+		return nil
+	}
+
+	el, err := page.ElementFromObject(el.Object)
+	if err != nil {
+		return nil
+	}
+	return el
+}
+
+const commentLookupTimeout = 2 * time.Second
+
+func findComment(page *rod.Page, commentID, userID string) *rod.Element {
 	return lookupCommentTarget(commentID, userID,
 		func(id string) *rod.Element {
-			if el, err := page.Timeout(2 * time.Second).Element(fmt.Sprintf("#comment-%s", id)); err == nil {
+			if el, err := page.Timeout(commentLookupTimeout).Element(fmt.Sprintf("#comment-%s", id)); err == nil {
 				return el
 			}
 			return nil
 		},
 		func(id string) *rod.Element {
 			// 一级和二级评论都带 .comment-item；.parent-comment 会把整个楼层一起匹配上。
-			elements, err := page.Timeout(2 * time.Second).Elements(".comment-item")
+			elements, err := page.Timeout(commentLookupTimeout).Elements(".comment-item")
 			if err != nil {
 				return nil
 			}
