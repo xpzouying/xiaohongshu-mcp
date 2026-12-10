@@ -271,7 +271,22 @@ func findCommentElement(ctx context.Context, page *rod.Page, commentID, userID s
 }
 
 // lookupComment 在当前已渲染的评论里查找目标，找不到返回 nil。
+// 查找限时 2 秒。rod 的元素沿用查找时的 context，找到后要绑回 page，
+// 否则之后的滚动和点击也只能在这 2 秒内完成。
 func lookupComment(page *rod.Page, commentID, userID string) *rod.Element {
+	el := findComment(page, commentID, userID)
+	if el == nil {
+		return nil
+	}
+
+	el, err := page.ElementFromObject(el.Object)
+	if err != nil {
+		return nil
+	}
+	return el
+}
+
+func findComment(page *rod.Page, commentID, userID string) *rod.Element {
 	return lookupCommentTarget(commentID, userID,
 		func(id string) *rod.Element {
 			if el, err := page.Timeout(2 * time.Second).Element(fmt.Sprintf("#comment-%s", id)); err == nil {
