@@ -1,10 +1,12 @@
 package downloader
 
 import (
+	"context"
 	"encoding/base64"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -129,6 +131,7 @@ func TestDownloadImage_SendsUAAndReferer(t *testing.T) {
 
 	tempDir := t.TempDir()
 	downloader := NewImageDownloader(tempDir)
+	allowLoopback(downloader)
 
 	filePath, err := downloader.DownloadImage(server.URL + "/image.png")
 	if err != nil {
@@ -141,5 +144,85 @@ func TestDownloadImage_SendsUAAndReferer(t *testing.T) {
 	}
 	if info.Size() == 0 {
 		t.Fatalf("下载文件为空")
+	}
+}
+
+// allowLoopback 放行 httptest 使用的回环地址，其余主机仍走默认校验。
+func allowLoopback(d *ImageDownloader) {
+	d.checkHost = func(ctx context.Context, host string) error {
+		if host == "127.0.0.1" {
+			return nil
+		}
+		return checkPublicHost(ctx, host)
+	}
+}
+
+func TestIsPublicAddr(t *testing.T) {
+	tests := []struct {
+		addr     string
+		expected bool
+	}{
+		{"93.184.216.34", true},
+		{"2606:4700:4700::1111", true},
+		{"127.0.0.1", false},
+		{"::1", false},
+		{"10.0.0.1", false},
+		{"172.16.0.1", false},
+		{"192.168.1.1", false},
+		{"169.254.169.254", false},
+		{"100.100.100.200", false},
+		{"0.0.0.0", false},
+		{"::", false},
+		{"fe80::1", false},
+		{"fc00::1", false},
+		{"224.0.0.1", false},
+		{"::ffff:127.0.0.1", false},
+		{"::ffff:192.168.1.1", false},
+	}
+
+	for _, test := range tests {
+		result := isPublicAddr(netip.MustParseAddr(test.addr))
+		if result != test.expected {
+			t.Errorf("isPublicAddr(%q) = %v, expected %v", test.addr, result, test.expected)
+		}
+	}
+}
+
+// TestDownloadImage_RejectsLoopback 图片 URL 指向本机时应直接拒绝，不能发出请求。
+func TestDownloadImage_RejectsLoopback(t *testing.T) {
+	requested := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requested = true
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer server.Close()
+
+	downloader := NewImageDownloader(t.TempDir())
+
+	_, err := downloader.DownloadImage(server.URL + "/latest/meta-data/")
+	if err == nil {
+		t.Fatal("expected loopback image URL to be rejected")
+	}
+	if requested {
+		t.Fatal("loopback server should not receive any request")
+	}
+}
+
+// TestDownloadImage_RejectsRedirectToPrivate 重定向到元数据等内网地址时应拒绝跟随。
+func TestDownloadImage_RejectsRedirectToPrivate(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://169.254.169.254/latest/meta-data/", http.StatusFound)
+	}))
+	defer server.Close()
+
+	downloader := NewImageDownloader(t.TempDir())
+	allowLoopback(downloader)
+
+	_, err := downloader.DownloadImage(server.URL + "/image.png")
+	if err == nil {
+		t.Fatal("expected redirect to private address to be rejected")
+	}
+	if !strings.Contains(err.Error(), "169.254.169.254") {
+		t.Fatalf("expected error to mention redirect target, got: %v", err)
 	}
 }
