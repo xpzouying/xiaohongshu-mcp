@@ -1,6 +1,6 @@
 module github.com/xpzouying/xiaohongshu-mcp
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/avast/retry-go/v4 v4.7.0
