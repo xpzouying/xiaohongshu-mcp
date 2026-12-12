@@ -453,6 +453,16 @@ go run .
 go run . -headless=false
 ```
 
+**连接已有 Chromium（可选）**
+
+设置 `XHS_BROWSER_CDP_URL` 后，MCP 通过 CDP 使用你单独启动的 Chrome 或 Chromium。例如，浏览器已在本机的 `9222` 端口开启调试时：
+
+```bash
+XHS_BROWSER_CDP_URL=http://127.0.0.1:9222 go run .
+```
+
+也可以指定 `ws://...` 格式的浏览器级 CDP 地址。外接模式沿用浏览器配置和登录状态，请在该浏览器中登录或退出小红书。独立登录程序用于内置浏览器模式。发布时，浏览器必须能通过相同路径访问 MCP 提供的本地文件。CDP 连接可用时，工具调用结束后只清理本次创建的标签页。浏览器不可用时，工具会返回错误。调试端口应只对可信的本地环境开放。
+
 **配置代理（可选）**：
 
 如果需要通过代理访问，可以设置 `XHS_PROXY` 环境变量：
@@ -853,7 +863,7 @@ npx mcporter list xiaohongshu-mcp
 
 - `check_login_status` - 检查小红书登录状态（无参数）
 - `get_login_qrcode` - 获取登录二维码，返回 Base64 图片和超时时间（无参数）
-- `delete_cookies` - 删除 cookies 文件，重置登录状态，删除后需要重新登录（无参数）
+- `delete_cookies` - 删除内置浏览器的 cookies 文件，重置登录状态（无参数）。外接浏览器请在浏览器中退出登录
 - `publish_content` - 发布图文内容到小红书（必需：title, content, images）
   - `images`: 图片路径列表（至少1张），支持 HTTP 链接或本地绝对路径，推荐使用本地路径
   - `tags`: 话题标签列表（可选），如 `["美食", "旅行", "生活"]`

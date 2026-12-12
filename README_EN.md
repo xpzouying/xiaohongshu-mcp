@@ -453,6 +453,16 @@ go run .
 go run . -headless=false
 ```
 
+**Connect to an existing Chromium browser (optional)**
+
+Set `XHS_BROWSER_CDP_URL` to use a running Chrome or Chromium through CDP. For example, if its debugging endpoint is listening on local port `9222`:
+
+```bash
+XHS_BROWSER_CDP_URL=http://127.0.0.1:9222 go run .
+```
+
+A browser-level `ws://...` CDP URL also works. The external browser manages its own settings and session. Sign in or out of RedNote in that browser. The standalone login command is for the bundled browser. Publishing requires the browser to access local files at the same paths as the MCP server. Each tool call closes its own tab while the CDP connection is available. If the browser is unavailable, the tool returns an error. Keep the debugging endpoint accessible only from a trusted environment.
+
 **Configure a proxy (optional)**:
 
 If you need to go through a proxy, set the `XHS_PROXY` environment variable:
@@ -853,7 +863,7 @@ After successful connection, you can use the following MCP tools:
 
 - `check_login_status` - Check RedNote login status (no parameters)
 - `get_login_qrcode` - Get login QR code, returns Base64 image and timeout (no parameters)
-- `delete_cookies` - Delete cookies file, reset login status, requires re-login after deletion (no parameters)
+- `delete_cookies` - Delete the bundled browser cookie file to reset login (no parameters). For an external browser, sign out in the browser
 - `publish_content` - Publish image-text content to RedNote (required: title, content, images)
   - `images`: Image path list (minimum 1), supports HTTP links or local absolute paths, local paths recommended
   - `tags`: Topic tags list (optional), e.g. `["food", "travel", "lifestyle"]`
