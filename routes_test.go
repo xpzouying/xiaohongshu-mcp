@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -204,4 +205,79 @@ func TestMCPRejectsNullJSONKey(t *testing.T) {
 	router.ServeHTTP(recorder, request)
 
 	assert.Equal(t, http.StatusBadRequest, recorder.Code, "含 NUL 的 JSON 键应被拒绝")
+}
+
+// TestAPIRejectsCrossSiteRequests 固定「/api/v1 与 /mcp 一样拒绝跨站请求」这一契约。
+// 被拒绝的请求在进入业务处理之前就返回，不会触发浏览器操作。
+func TestAPIRejectsCrossSiteRequests(t *testing.T) {
+	router := setupRoutes(NewAppServer(NewXiaohongshuService(), ""))
+	tests := []struct {
+		name      string
+		method    string
+		path      string
+		origin    string
+		fetchSite string
+	}{
+		{name: "cross-site GET", method: http.MethodGet, path: "/api/v1/notifications/unread", origin: "https://untrusted.example"},
+		{name: "cross-site GET fetch metadata", method: http.MethodGet, path: "/api/v1/notifications/unread", fetchSite: "cross-site"},
+		{name: "cross-site POST", method: http.MethodPost, path: "/api/v1/feeds/like", origin: "https://untrusted.example"},
+		{name: "cross-site DELETE", method: http.MethodDelete, path: "/api/v1/login/cookies", origin: "https://untrusted.example"},
+		{name: "opaque origin", method: http.MethodGet, path: "/api/v1/notifications/unread", origin: "null"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			request := httptest.NewRequest(tt.method, "http://localhost:18060"+tt.path, nil)
+			if tt.origin != "" {
+				request.Header.Set("Origin", tt.origin)
+			}
+			if tt.fetchSite != "" {
+				request.Header.Set("Sec-Fetch-Site", tt.fetchSite)
+			}
+			recorder := httptest.NewRecorder()
+
+			router.ServeHTTP(recorder, request)
+
+			assert.Equal(t, http.StatusForbidden, recorder.Code)
+		})
+	}
+}
+
+// TestCrossOriginMiddlewareAllowsLocalClients 确认原生客户端（无 Origin）和同源请求不受影响。
+func TestCrossOriginMiddlewareAllowsLocalClients(t *testing.T) {
+	gin.SetMode(gin.ReleaseMode)
+	router := gin.New()
+	router.Use(crossOriginMiddleware())
+	router.Any("/ok", func(c *gin.Context) { c.Status(http.StatusNoContent) })
+
+	tests := []struct {
+		name      string
+		method    string
+		origin    string
+		fetchSite string
+	}{
+		{name: "native client GET", method: http.MethodGet},
+		{name: "native client POST", method: http.MethodPost},
+		{name: "same origin GET", method: http.MethodGet, origin: "http://localhost:18060"},
+		{name: "same origin POST", method: http.MethodPost, origin: "http://localhost:18060"},
+		{name: "same origin fetch metadata", method: http.MethodGet, fetchSite: "same-origin"},
+		{name: "direct navigation", method: http.MethodGet, fetchSite: "none"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			request := httptest.NewRequest(tt.method, "http://localhost:18060/ok", nil)
+			if tt.origin != "" {
+				request.Header.Set("Origin", tt.origin)
+			}
+			if tt.fetchSite != "" {
+				request.Header.Set("Sec-Fetch-Site", tt.fetchSite)
+			}
+			recorder := httptest.NewRecorder()
+
+			router.ServeHTTP(recorder, request)
+
+			assert.Equal(t, http.StatusNoContent, recorder.Code)
+		})
+	}
 }

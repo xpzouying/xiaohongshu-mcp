@@ -46,6 +46,8 @@ func setupRoutes(appServer *AppServer) *gin.Engine {
 
 	// API 路由组
 	api := protected.Group("/api/v1")
+	// HTTP API 与 /mcp 一样拒绝跨站请求。
+	api.Use(crossOriginMiddleware())
 	{
 		api.GET("/login/status", appServer.checkLoginStatusHandler)
 		api.GET("/login/qrcode", appServer.getLoginQrcodeHandler)

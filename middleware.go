@@ -49,6 +49,26 @@ func corsMiddleware() gin.HandlerFunc {
 	}
 }
 
+// crossOriginMiddleware 拒绝跨站浏览器请求，判定规则与 /mcp 使用的标准库
+// http.CrossOriginProtection 一致：带 Origin 的请求只有同源才放行，
+// 不带 Origin / Sec-Fetch-Site 的原生客户端（curl、MCP 客户端）不受影响。
+func crossOriginMiddleware() gin.HandlerFunc {
+	protection := http.NewCrossOriginProtection()
+
+	return func(c *gin.Context) {
+		// 标准库对 GET/HEAD/OPTIONS 一律放行；这里的 GET 接口同样会返回账号数据，
+		// 所以按非安全方法的规则检查，让跨站读取也被拒绝。
+		check := c.Request.Clone(c.Request.Context())
+		check.Method = http.MethodPost
+		if err := protection.Check(check); err != nil {
+			respondError(c, http.StatusForbidden, "FORBIDDEN", "不允许跨站请求", nil)
+			c.Abort()
+			return
+		}
+		c.Next()
+	}
+}
+
 // errorHandlingMiddleware 错误处理中间件
 func errorHandlingMiddleware() gin.HandlerFunc {
 	return gin.CustomRecovery(func(c *gin.Context, recovered any) {
