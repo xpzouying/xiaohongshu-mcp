@@ -23,22 +23,17 @@ jobs:
       - name: 检查并更新各平台版本
         run: |
           set -euo pipefail
-          pointer=$(mktemp)
-          trap 'rm -f "$pointer"' EXIT
+          manifest=$(curl -fsSL --max-time 30 "$CDN_BASE/manifest.json")
           failed=false
           while read -r platform asset version_file; do
-            if ! status=$(curl -sSL --max-time 30 -o "$pointer" -w '%{http_code}' "$CDN_BASE/latest-$platform.txt"); then
-              echo "::error::$platform 版本指针读取失败"
-              failed=true
-              continue
-            fi
-            if [[ "$status" == 404 ]]; then
-              echo "$platform 暂无独立版本指针，保留当前版本"
-              continue
-            fi
-            latest=$(<"$pointer")
-            if [[ "$status" != 200 || ! "$latest" =~ ^[0-9]+(\.[0-9]+){3}$ ]]; then
-              echo "::error::$platform 版本指针无效 (HTTP $status)"
+            if ! latest=$(jq -er --arg platform "$platform" --arg asset "$asset" '
+              .platforms[$platform]
+              | select(.version | strings | test("^[0-9]+([.][0-9]+){3}$"))
+              | select(.path == (.version + "/" + $asset))
+              | select(.sha256 | strings | test("^[0-9a-fA-F]{64}$"))
+              | .version
+            ' <<< "$manifest"); then
+              echo "::error::$platform 版本清单条目缺失或无效"
               failed=true
               continue
             fi
@@ -47,11 +42,8 @@ jobs:
               echo "$platform 已固定为 $current"
               continue
             fi
-            base="$CDN_BASE/$latest"
-            if ! curl -fsSI --max-time 30 "$base/$asset" >/dev/null ||
-               ! curl -fsSL --max-time 30 "$base/$asset.sha256" |
-                 awk -v asset="$asset" 'NF == 2 && $2 == asset && length($1) == 64 && $1 !~ /[^[:xdigit:]]/ { found = 1 } END { exit !found }'; then
-              echo "::error::$platform $latest 的下载或校验文件未就绪"
+            if ! curl -fsSIL --max-time 30 "$CDN_BASE/$latest/$asset" >/dev/null; then
+              echo "::error::$platform $latest 的下载文件未就绪"
               failed=true
               continue
             fi
