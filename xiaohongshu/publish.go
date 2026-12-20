@@ -2,16 +2,19 @@ package xiaohongshu
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"math/rand"
 	"os"
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-rod/rod"
 	"github.com/go-rod/rod/lib/input"
 	"github.com/go-rod/rod/lib/proto"
+	"github.com/go-rod/rod/lib/utils"
 	"github.com/pkg/errors"
 	"github.com/sirupsen/logrus"
 	"github.com/xpzouying/xiaohongshu-mcp/humanize"
@@ -19,14 +22,16 @@ import (
 
 // PublishImageContent 发布图文内容
 type PublishImageContent struct {
-	Title        string
-	Content      string
-	Tags         []string
-	ImagePaths   []string
-	ScheduleTime *time.Time // 定时发布时间，nil 表示立即发布
-	IsOriginal   bool       // 是否声明原创
-	Visibility   string     // 可见范围: "公开可见"(默认), "仅自己可见", "仅互关好友可见"
-	Products     []string   // 商品关键词列表，用于绑定带货商品
+	Title         string
+	Content       string
+	Tags          []string
+	AtUsers       []string // 需要 @ 的用户昵称列表，插入在正文之后、话题之前
+	ImagePaths    []string
+	ScheduleTime  *time.Time // 定时发布时间，nil 表示立即发布
+	IsOriginal    bool       // 是否声明原创
+	IsAIGenerated bool       // 是否声明内容含AI合成
+	Visibility    string     // 可见范围: "公开可见"(默认), "仅自己可见", "仅互关好友可见"
+	Products      []string   // 商品关键词列表，用于绑定带货商品
 }
 
 type PublishAction struct {
@@ -34,44 +39,40 @@ type PublishAction struct {
 }
 
 const (
-	urlOfPublic = `https://creator.xiaohongshu.com/publish/publish?source=official`
-
 	// contentElemTimeout 查找正文输入框的轮询窗口
 	contentElemTimeout = 10 * time.Second
+
+	// 话题联想列表：等联想项出现的窗口、轮询间隔、点击重试次数
+	topicItemTimeout      = 5 * time.Second
+	topicItemPollInterval = 200 * time.Millisecond
+	topicClickAttempts    = 3
+
+	// maxAtUsers 单篇最多 @ 的人数，超出截断，避免被判成刷量
+	maxAtUsers = 10
+
+	// @ 搜索：联想框偶发不出候选（实测同一 id 两次跑 0/1 个），失败要清空重试
+	mentionSearchAttempts = 3
+	// mentionIDSearchTimeout 用 user_id 搜索时等候选的窗口（实测约 1.5s 才出来）
+	mentionIDSearchTimeout = 4 * time.Second
 )
 
+// mentionItemContainers @ 联想列表的候选容器，按先后顺序尝试。
+// 小红书前端改版时只需在这里补选择器，不用动插入逻辑。
+var mentionItemContainers = []string{
+	"#creator-editor-at-container",
+	"#creator-editor-mention-container",
+	"#creator-editor-topic-container", // 部分版本 @ 与 # 共用一个容器
+	"div.at-container",
+	"div.mention-container",
+}
+
+// mentionNodeQuery 编辑器里提及节点的候选选择器，只用于确认插入真的发生。
+// 真实结构（2026-11 真机探测）：<a class="tiptap-at" data-user='{"userId":"...","nickname":"..."}'
+// contenteditable="false">@昵称</a>。
+const mentionNodeQuery = `a.tiptap-at, a[data-user], a[data-at], a[data-user-id], a.tiptap-mention, span[data-at]`
+
 func NewPublishImageAction(page *rod.Page) (*PublishAction, error) {
-
-	pp := page.Timeout(300 * time.Second)
-
-	if err := ensureCreatorSession(pp); err != nil {
-		return nil, err
-	}
-
-	if err := pp.Navigate(urlOfPublic); err != nil {
-		return nil, errors.Wrap(err, "导航到发布页面失败")
-	}
-
-	if err := pp.WaitLoad(); err != nil {
-		logrus.Warnf("等待页面加载出现问题: %v，继续尝试", err)
-	}
-	time.Sleep(2 * time.Second)
-
-	if err := pp.WaitDOMStable(time.Second, 0.1); err != nil {
-		logrus.Warnf("等待 DOM 稳定出现问题: %v，继续尝试", err)
-	}
-	time.Sleep(1 * time.Second)
-
-	if err := mustClickPublishTab(pp, "上传图文"); err != nil {
-		logrus.Errorf("点击上传图文 TAB 失败: %v", err)
-		return nil, err
-	}
-
-	time.Sleep(1 * time.Second)
-
-	return &PublishAction{
-		page: pp,
-	}, nil
+	return newPublishAction(page, "上传图文")
 }
 
 func (p *PublishAction) Publish(ctx context.Context, content PublishImageContent) error {
@@ -79,7 +80,6 @@ func (p *PublishAction) Publish(ctx context.Context, content PublishImageContent
 		return errors.New("图片不能为空")
 	}
 
-	// 重设超时：.Context(ctx) 会替换掉 NewPublishImageAction 里 Timeout(300s) 的 deadline
 	page := p.page.Context(ctx).Timeout(300 * time.Second)
 
 	if err := uploadImages(page, content.ImagePaths); err != nil {
@@ -92,9 +92,15 @@ func (p *PublishAction) Publish(ctx context.Context, content PublishImageContent
 		tags = tags[:10]
 	}
 
-	logrus.Infof("发布内容: title=%s, images=%v, tags=%v, schedule=%v, original=%v, visibility=%s, products=%v", content.Title, len(content.ImagePaths), tags, content.ScheduleTime, content.IsOriginal, content.Visibility, content.Products)
+	atUsers := content.AtUsers
+	if len(atUsers) > maxAtUsers {
+		logrus.Warnf("@用户数量超过%d，截取前%d个", maxAtUsers, maxAtUsers)
+		atUsers = atUsers[:maxAtUsers]
+	}
 
-	if err := submitPublish(ctx, page, content.Title, content.Content, tags, content.ScheduleTime, content.IsOriginal, content.Visibility, content.Products); err != nil {
+	logrus.Infof("发布内容: title=%s, images=%v, tags=%v, at=%v, schedule=%v, original=%v, ai_generated=%v, visibility=%s, products=%v", content.Title, len(content.ImagePaths), tags, atUsers, content.ScheduleTime, content.IsOriginal, content.IsAIGenerated, content.Visibility, content.Products)
+
+	if err := submitPublish(ctx, page, content.Title, content.Content, tags, atUsers, content.ScheduleTime, content.IsOriginal, content.IsAIGenerated, content.Visibility, content.Products); err != nil {
 		return errors.Wrap(err, "小红书发布失败")
 	}
 
@@ -147,47 +153,39 @@ func clickEmptyPosition(page *rod.Page) {
 	}
 }
 
-func mustClickPublishTab(page *rod.Page, tabname string) error {
-	page.MustElement(`div.upload-content`).MustWaitVisible()
+func clickPublishTab(page *rod.Page, tabname string) error {
+	ctx := page.GetContext()
+	ticker := time.NewTicker(200 * time.Millisecond)
+	defer ticker.Stop()
 
-	deadline := time.Now().Add(15 * time.Second)
 	blockedAtLeastOnce := false
-
-	for time.Now().Before(deadline) {
+	for ctx.Err() == nil {
 		tab, blocked, err := getTabElement(page, tabname)
-		if err != nil {
+		switch {
+		case err != nil:
 			logrus.Warnf("获取发布 TAB 元素失败: %v", err)
-			time.Sleep(200 * time.Millisecond)
-			continue
-		}
-
-		if tab == nil {
-			time.Sleep(200 * time.Millisecond)
-			continue
-		}
-
-		if blocked {
+		case blocked:
 			blockedAtLeastOnce = true
 			logrus.Info("发布 TAB 被遮挡，尝试关闭浮层")
 			dismissPopCover(page)
-			time.Sleep(200 * time.Millisecond)
-			continue
-		}
-
-		if err := humanize.Click(tab); err != nil {
+		case tab != nil:
+			err = humanize.Click(tab)
+			if err == nil {
+				return nil
+			}
 			logrus.Warnf("点击发布 TAB 失败: %v", err)
-			time.Sleep(200 * time.Millisecond)
-			continue
 		}
 
-		return nil
+		select {
+		case <-ctx.Done():
+		case <-ticker.C:
+		}
 	}
 
-	// 区分两种失败：找不到 TAB，和找到了但浮层一直关不掉
 	if blockedAtLeastOnce {
-		return errors.Errorf("发布 TAB %s 一直被浮层遮挡，Esc 与点击空白都未能关闭", tabname)
+		return errors.Wrapf(ctx.Err(), "发布 TAB %s 一直被浮层遮挡，Esc 与点击空白都未能关闭", tabname)
 	}
-	return errors.Errorf("没有找到发布 TAB - %s", tabname)
+	return errors.Wrapf(ctx.Err(), "无法切换到发布 TAB %s", tabname)
 }
 
 func getTabElement(page *rod.Page, tabname string) (*rod.Element, bool, error) {
@@ -345,7 +343,7 @@ func waitForUploadComplete(page *rod.Page, expectedCount int) error {
 	return errors.Errorf("第%d张图片上传超时(60s)，请检查网络连接和图片大小", expectedCount)
 }
 
-func submitPublish(ctx context.Context, page *rod.Page, title, content string, tags []string, scheduleTime *time.Time, isOriginal bool, visibility string, products []string) error {
+func submitPublish(ctx context.Context, page *rod.Page, title, content string, tags []string, atUsers []string, scheduleTime *time.Time, isOriginal bool, isAIGenerated bool, visibility string, products []string) error {
 	titleElem, err := page.Element("div.d-input input")
 	if err != nil {
 		return errors.Wrap(err, "查找标题输入框失败")
@@ -370,7 +368,15 @@ func submitPublish(ctx context.Context, page *rod.Page, title, content string, t
 		return errors.Wrap(err, "输入正文失败")
 	}
 	closeFeatureGuide(page)
-	if err := waitAndClickTitleInput(titleElem); err != nil {
+	tryRefocusTitle(page)
+
+	// @ 和 # 都要另起段落，换行只做一次，避免两者之间多出空行
+	if len(atUsers) > 0 || len(tags) > 0 {
+		if err := startEditorTail(contentElem); err != nil {
+			return err
+		}
+	}
+	if err := inputMentions(ctx, contentElem, atUsers); err != nil {
 		return err
 	}
 	if err := inputTags(ctx, contentElem, tags); err != nil {
@@ -401,6 +407,14 @@ func submitPublish(ctx context.Context, page *rod.Page, title, content string, t
 			return errors.Wrap(err, "设置原创声明失败（已请求原创，中止发布）")
 		}
 		slog.Info("已声明原创")
+	}
+
+	// 处理 AI 内容声明：显式请求了 AI 声明但设置失败 → 报错中止，避免漏标被限流
+	if isAIGenerated {
+		if err := setAIDeclaration(page); err != nil {
+			return errors.Wrap(err, "设置AI内容声明失败（已请求声明AI合成内容，中止发布）")
+		}
+		slog.Info("已声明笔记含AI合成内容")
 	}
 
 	if err := bindProducts(ctx, page, products); err != nil {
@@ -608,15 +622,21 @@ func closeFeatureGuide(page *rod.Page) {
 	slog.Info("已关闭功能引导卡")
 }
 
-// waitAndClickTitleInput 在填写正文后等待 1 秒并回点标题输入框，增强后续交互稳定性
-func waitAndClickTitleInput(titleElem *rod.Element) error {
+// tryRefocusTitle 尝试回点标题输入框，辅助稳定后续交互。
+// 正文输入后重新定位节点，定位与点击共用 5 秒超时；失败只记警告，不中断发布。
+func tryRefocusTitle(page *rod.Page) {
 	slog.Info("正文填写完成，准备等待后回点标题输入框")
 	time.Sleep(1 * time.Second)
+	titleElem, err := page.Timeout(5 * time.Second).Element("div.d-input input")
+	if err != nil {
+		slog.Warn("回点标题输入框失败：未找到标题输入框，跳过该稳定性步骤", "err", err)
+		return
+	}
 	if err := humanize.Click(titleElem); err != nil {
-		return errors.Wrap(err, "回点标题输入框失败")
+		slog.Warn("回点标题输入框失败，跳过该稳定性步骤", "err", err)
+		return
 	}
 	slog.Info("已回点标题输入框，继续后续发布流程")
-	return nil
 }
 
 // 检查标题是否超过最大长度
@@ -708,13 +728,10 @@ func findContentElement(page *rod.Page) (*rod.Element, error) {
 	return findTextboxByPlaceholder(page)
 }
 
-func inputTags(ctx context.Context, contentElem *rod.Element, tags []string) error {
-	if len(tags) == 0 {
-		return nil
-	}
-
-	time.Sleep(1 * time.Second)
-
+// startEditorTail 把光标推到正文末尾的新段落。
+// @ 和 # 都会被编辑器当成行内节点，不另起段落就会挤进正文最后一行。
+// 原先这段内联在 inputTags 里，@ 也要用，抽出来保证只换行一次。
+func startEditorTail(contentElem *rod.Element) error {
 	for i := 0; i < 20; i++ {
 		ka, err := contentElem.KeyActions()
 		if err != nil {
@@ -732,6 +749,378 @@ func inputTags(ctx context.Context, contentElem *rod.Element, tags []string) err
 	}
 	if err := ka.Press(input.Enter).Press(input.Enter).Do(); err != nil {
 		return errors.Wrap(err, "按下回车键失败")
+	}
+
+	time.Sleep(1 * time.Second)
+	return nil
+}
+
+// atTarget 一个 @ 目标。
+// Name 用于昵称搜索，UserID 用于插入后核实身份，也可单独作为查询词。
+type atTarget struct {
+	Name   string
+	UserID string
+}
+
+// userIDPattern 小红书用户 ID：24 位十六进制。
+var userIDPattern = regexp.MustCompile(`^[0-9a-fA-F]{24}$`)
+
+// parseAtTarget 解析 at_users 的一项，支持三种写法：
+//
+//	"昵称"                  —— 只按昵称搜，不做 id 校验
+//	"昵称|user_id"          —— 按昵称搜，插入后校验 user_id（推荐，防同名歧义）
+//	"user_id"               —— 用 id 搜索，插入后校验 user_id
+func parseAtTarget(raw string) atTarget {
+	raw = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), "@"))
+	if raw == "" {
+		return atTarget{}
+	}
+
+	for _, sep := range []string{"|", "｜"} {
+		name, id, ok := strings.Cut(raw, sep)
+		if !ok {
+			continue
+		}
+		id = strings.TrimSpace(id)
+		if userIDPattern.MatchString(id) {
+			return atTarget{Name: strings.TrimSpace(name), UserID: strings.ToLower(id)}
+		}
+		// 分隔符后面不是 user_id：昵称本身带竖线，整体按昵称处理
+		return atTarget{Name: raw}
+	}
+
+	if userIDPattern.MatchString(raw) {
+		return atTarget{UserID: strings.ToLower(raw)}
+	}
+	return atTarget{Name: raw}
+}
+
+// inputMentions 逐个 @ 用户。调用前光标应已在正文末尾的新段落（见 startEditorTail）。
+func inputMentions(ctx context.Context, contentElem *rod.Element, users []string) error {
+	for _, raw := range users {
+		target := parseAtTarget(raw)
+		if target.Name == "" && target.UserID == "" {
+			continue
+		}
+		if err := inputMention(ctx, contentElem, target); err != nil {
+			return errors.Wrapf(err, "输入@[%s]失败", target.describe())
+		}
+	}
+	return nil
+}
+
+// describe 日志/报错里用来区分「昵称」和「只有 id」两种目标。
+func (t atTarget) describe() string {
+	if t.Name != "" {
+		return t.Name
+	}
+	return t.UserID
+}
+
+// inputMention 在正文里插入一个用户提及节点。
+//
+// 查询词：有昵称用昵称，只有 user_id 就直接用 id 搜。
+// 只有 id 时不知道昵称，取第一个候选，插入后再用 data-user.userId 校验。
+//
+// 昵称搜不到时退回纯文本 @昵称并告警，不阻断发布（与话题标签同样的取舍）；
+// 只给 id 却搜不到时直接报错，避免正文里落下一串无意义的 id。
+func inputMention(ctx context.Context, contentElem *rod.Element, target atTarget) error {
+	before := countMentionNodes(contentElem)
+	query := target.Name
+	if query == "" {
+		query = target.UserID
+	}
+
+	// 昵称搜索命中即止，不做重试：搜不到就是没这个人，重试只会白白拖长发布耗时；
+	// id 搜索实测偶发不出候选，才需要清空重试。
+	attempts := 1
+	if target.Name == "" {
+		attempts = mentionSearchAttempts
+	}
+
+	selected := false
+	var err error
+	for attempt := 0; attempt < attempts && !selected; attempt++ {
+		if attempt > 0 {
+			// 上一次没等到候选，清掉已输入的查询词再试
+			clearEditorInput(ctx, contentElem, len([]rune(query))+1)
+			time.Sleep(300 * time.Millisecond)
+		}
+
+		if err := humanize.Type(ctx, contentElem, "@"); err != nil {
+			return errors.Wrap(err, "输入@失败")
+		}
+		time.Sleep(200 * time.Millisecond) // 技术等待：等联想下拉框弹出
+		if err := humanize.Type(ctx, contentElem, query); err != nil {
+			return errors.Wrap(err, "输入@查询词失败")
+		}
+
+		if target.Name == "" {
+			// 只有 id：联想列表里就是那个人，取第一个候选
+			selected, err = waitAndSelectFirstMention(contentElem.Page())
+		} else {
+			selected, err = selectMentionItem(contentElem.Page(), target.Name)
+		}
+		if err != nil {
+			return err
+		}
+	}
+
+	if !selected {
+		if target.Name == "" {
+			return errors.Errorf("用 user_id[%s] 没能搜到候选用户，请改传 \"昵称|user_id\"", target.UserID)
+		}
+		slog.Warn("未找到同名用户，保留纯文本 @", "user", target.Name, "user_id", target.UserID)
+		return humanize.Type(ctx, contentElem, " ")
+	}
+
+	// 点击候选不代表身份正确，必须确认插入结果后才能继续发布。
+	if err := verifyInsertedMention(contentElem, before, target); err != nil {
+		return err
+	}
+	slog.Info("已插入@用户", "user", target.Name, "user_id", target.UserID)
+
+	// 尾随空格把上一个人和下一个 @ 隔开，避免两段联想连在一起
+	return humanize.Type(ctx, contentElem, " ")
+}
+
+// clearEditorInput 删掉刚输入的查询词（含 @）。
+func clearEditorInput(ctx context.Context, contentElem *rod.Element, n int) {
+	for i := 0; i < n; i++ {
+		if ctx.Err() != nil {
+			return
+		}
+		ka, err := contentElem.KeyActions()
+		if err != nil {
+			return
+		}
+		if err := ka.Press(input.Backspace).Do(); err != nil {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// waitAndSelectFirstMention 等到联想列表出现后点第一个候选（id 搜索用，此时不知道昵称）。
+func waitAndSelectFirstMention(page *rod.Page) (bool, error) {
+	wait := page.Timeout(mentionIDSearchTimeout)
+	defer wait.CancelTimeout()
+
+	for {
+		for _, container := range mentionItemContainers {
+			items, err := wait.Elements(container + " .item")
+			if err != nil {
+				return false, err
+			}
+			for _, item := range items {
+				visible, err := item.Visible()
+				if err != nil {
+					continue
+				}
+				if !visible {
+					continue
+				}
+				if err := humanize.Click(item); err == nil {
+					return true, nil
+				}
+			}
+		}
+
+		select {
+		case <-wait.GetContext().Done():
+			return false, nil
+		case <-time.After(topicItemPollInterval):
+		}
+	}
+}
+
+func countMentionNodes(contentElem *rod.Element) int {
+	nodes, err := contentElem.Elements(mentionNodeQuery)
+	if err != nil {
+		return 0
+	}
+	return len(nodes)
+}
+
+// verifyInsertedMention 等编辑器把刚才的点击渲染成提及节点，数量必须比之前多 1，
+// 且节点内容与请求一致（给了 user_id 就认 user_id，否则认昵称）。
+func verifyInsertedMention(editor *rod.Element, previous int, target atTarget) error {
+	wait := editor.Timeout(time.Second)
+	defer wait.CancelTimeout()
+
+	for {
+		nodes, err := wait.Elements(mentionNodeQuery)
+		if err != nil {
+			return errors.Wrap(err, "读取编辑器提及节点失败")
+		}
+		if len(nodes) > previous {
+			if len(nodes) != previous+1 {
+				return errors.New("编辑器插入的@节点数量不符")
+			}
+			if !insertedMentionMatches(nodes[previous], target) {
+				return errors.Errorf("插入的@节点与请求不一致（昵称 %q，user_id %q）", target.Name, target.UserID)
+			}
+			return nil
+		}
+		select {
+		case <-wait.GetContext().Done():
+			return errors.Wrapf(wait.GetContext().Err(), "未确认@%s插入", target.Name)
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
+// mentionUser 真机节点上的 data-user 内容。
+type mentionUser struct {
+	UserID   string `json:"userId"`
+	Nickname string `json:"nickname"`
+}
+
+// insertedMentionMatches 校验插入的提及节点就是请求的那个人。
+// 真实节点形如 <a class="tiptap-at" data-user='{"userId":"...","nickname":"..."}'>；
+// 请求里带了 user_id 就以 user_id 为准（昵称可以改，id 不会变）。
+func insertedMentionMatches(node *rod.Element, target atTarget) bool {
+	if attr, err := node.Attribute("data-user"); err == nil && attr != nil {
+		if u, ok := parseMentionUser(*attr); ok {
+			if target.UserID != "" {
+				return strings.EqualFold(u.UserID, target.UserID)
+			}
+			if target.Name != "" && u.Nickname != "" {
+				return strings.EqualFold(strings.TrimSpace(u.Nickname), target.Name)
+			}
+		}
+	}
+
+	// 指定了 ID 时，缺失或损坏的身份信息不能退回昵称匹配。
+	if target.UserID != "" {
+		return false
+	}
+
+	text, err := node.Text()
+	if err != nil {
+		return false
+	}
+	return mentionTextEquals(text, target.Name)
+}
+
+// parseMentionUser 解析 data-user JSON；解析不出来或没有昵称都算失败。
+func parseMentionUser(attr string) (mentionUser, bool) {
+	var u mentionUser
+	if err := json.Unmarshal([]byte(attr), &u); err != nil {
+		return u, false
+	}
+	if u.Nickname == "" && u.UserID == "" {
+		return u, false
+	}
+	return u, true
+}
+
+// mentionTextEquals 节点文本形如 "@昵称"，去掉 @ 后精确比对。
+func mentionTextEquals(text, name string) bool {
+	text = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(text), "@"))
+	return strings.EqualFold(text, name)
+}
+
+// 联想列表会重绘，每次点击前都重新查找，查找和点击共用一个时间窗口。
+func selectMentionItem(page *rod.Page, name string) (bool, error) {
+	mentionPage := page.Timeout(topicItemTimeout)
+	defer mentionPage.CancelTimeout()
+	ctx := mentionPage.GetContext()
+
+	var clickErr error
+	for attempts := 0; ctx.Err() == nil && attempts < topicClickAttempts; {
+		item, err := findMentionItem(mentionPage, name)
+		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) && ctx.Err() != nil {
+				break
+			}
+			return false, errors.Wrap(err, "查找@联想项失败")
+		}
+		if item == nil {
+			// 候选还没出来或已消失，等窗口结束再按无匹配处理
+			clickErr = nil
+		} else {
+			clickErr = humanize.Click(item)
+			if clickErr == nil {
+				return true, nil
+			}
+			attempts++
+		}
+
+		select {
+		case <-ctx.Done():
+		case <-time.After(topicItemPollInterval):
+		}
+	}
+	if err := page.GetContext().Err(); err != nil {
+		return false, err
+	}
+	return false, errors.Wrap(clickErr, "点击@联想选项失败")
+}
+
+func findMentionItem(page *rod.Page, name string) (*rod.Element, error) {
+	for _, container := range mentionItemContainers {
+		items, err := page.Elements(container + " .item")
+		if err != nil {
+			return nil, err
+		}
+		for _, item := range items {
+			itemName, err := mentionItemName(item)
+			if err != nil || itemName == "" {
+				continue
+			}
+			if !mentionTextMatches(itemName, name) {
+				continue
+			}
+			visible, err := item.Visible()
+			if err != nil {
+				return nil, err
+			}
+			if visible {
+				return item, nil
+			}
+		}
+	}
+	return nil, nil
+}
+
+// mentionItemName 取联想项首行文本，真实昵称是夹在头像 img 之间的文本节点。
+func mentionItemName(item *rod.Element) (string, error) {
+	text, err := item.Text()
+	if err != nil {
+		return "", err
+	}
+	if line, _, ok := strings.Cut(strings.TrimSpace(text), "\n"); ok {
+		return strings.TrimSpace(line), nil
+	}
+	return strings.TrimSpace(text), nil
+}
+
+// mentionTextMatches 昵称精确匹配；候选行带粉丝数等后缀时，要求边界分隔符。
+// 宁可匹配不上退成纯文本，也不能 @ 错人。
+func mentionTextMatches(candidate, name string) bool {
+	candidate = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(candidate), "@"))
+	name = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(name), "@"))
+	if candidate == "" || name == "" {
+		return false
+	}
+	if strings.EqualFold(candidate, name) {
+		return true
+	}
+	if len(candidate) > len(name) && strings.EqualFold(candidate[:len(name)], name) {
+		// 按 rune 取紧随其后的字符：'｜' 这类全角分隔符超出 byte 范围
+		r, _ := utf8.DecodeRuneInString(candidate[len(name):])
+		switch r {
+		case ' ', '\t', '\n', '·', '｜', '|', '(':
+			return true
+		}
+	}
+	return false
+}
+
+func inputTags(ctx context.Context, contentElem *rod.Element, tags []string) error {
+	if len(tags) == 0 {
+		return nil
 	}
 
 	time.Sleep(1 * time.Second)
@@ -756,27 +1145,139 @@ func inputTag(ctx context.Context, contentElem *rod.Element, tag string) error {
 		return errors.Wrap(err, "输入标签内容失败")
 	}
 
-	time.Sleep(1 * time.Second) // 技术等待：等联想结果刷新
-
-	page := contentElem.Page()
-	topicContainer, err := page.Element("#creator-editor-topic-container")
-	if err != nil || topicContainer == nil {
-		slog.Warn("未找到标签联想下拉框，直接输入空格", "tag", tag)
+	previous, err := contentElem.Elements("a[data-topic]")
+	if err != nil {
+		return errors.Wrap(err, "读取编辑器话题失败")
+	}
+	selected, err := selectTopicItem(contentElem.Page(), tag)
+	if err != nil {
+		return err
+	}
+	if !selected {
+		slog.Warn("未找到同名话题，保留纯文本", "tag", tag)
 		return humanize.Type(ctx, contentElem, " ")
 	}
-
-	firstItem, err := topicContainer.Element(".item")
-	if err != nil || firstItem == nil {
-		slog.Warn("未找到标签联想选项，直接输入空格", "tag", tag)
-		return humanize.Type(ctx, contentElem, " ")
+	if err := verifyInsertedTopic(contentElem, len(previous), tag); err != nil {
+		return err
 	}
-
-	if err := humanize.Click(firstItem); err != nil {
-		return errors.Wrap(err, "点击标签联想选项失败")
-	}
-	slog.Info("成功点击标签联想选项", "tag", tag)
-	time.Sleep(500 * time.Millisecond) // 技术等待：等标签处理完成
+	slog.Info("已插入话题", "tag", tag)
 	return nil
+}
+
+// 候选行可能原位改名。确认编辑器实际追加的话题后才能继续发布。
+func verifyInsertedTopic(editor *rod.Element, previous int, tag string) error {
+	wait := editor.Timeout(time.Second)
+	defer wait.CancelTimeout()
+	var node *rod.Element
+	for {
+		nodes, err := wait.Elements("a[data-topic]")
+		if err != nil {
+			return errors.Wrap(err, "未确认编辑器插入话题")
+		}
+		if len(nodes) > previous {
+			if len(nodes) != previous+1 {
+				return errors.New("编辑器插入的话题数量不符")
+			}
+			node = nodes[previous]
+			break
+		}
+		select {
+		case <-wait.GetContext().Done():
+			return errors.Wrap(wait.GetContext().Err(), "未确认编辑器插入话题")
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	raw, err := node.Attribute("data-topic")
+	if err != nil {
+		return errors.Wrap(err, "读取新话题失败")
+	}
+	if raw == nil {
+		return errors.New("新话题缺少 data-topic")
+	}
+	var topic struct {
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal([]byte(*raw), &topic); err != nil {
+		return errors.Wrap(err, "解析新话题失败")
+	}
+	if !strings.EqualFold(topic.Name, strings.TrimSpace(tag)) {
+		return errors.Errorf("插入的话题与请求不符：期望 %q，实际 %q", tag, topic.Name)
+	}
+	return nil
+}
+
+// 联想列表会重绘，每次点击前都重新查找，查找和点击共用一个时间窗口。
+func selectTopicItem(page *rod.Page, tag string) (bool, error) {
+	topicPage := page.Timeout(topicItemTimeout)
+	defer topicPage.CancelTimeout()
+	ctx := topicPage.GetContext()
+
+	var clickErr error
+	for attempts := 0; ctx.Err() == nil && attempts < topicClickAttempts; {
+		item, err := findTopicItem(topicPage, tag)
+		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) && ctx.Err() != nil {
+				break
+			}
+			return false, errors.Wrap(err, "查找话题联想项失败")
+		}
+		if item == nil {
+			// 候选已消失时，等到窗口结束再按无匹配项处理。
+			clickErr = nil
+		} else {
+			clickErr = humanize.Click(item)
+			if clickErr == nil {
+				return true, nil
+			}
+			attempts++
+		}
+
+		select {
+		case <-ctx.Done():
+		case <-time.After(topicItemPollInterval):
+		}
+	}
+	if err := page.GetContext().Err(); err != nil {
+		return false, err
+	}
+	return false, errors.Wrap(clickErr, "点击标签联想选项失败")
+}
+
+func findTopicItem(page *rod.Page, tag string) (*rod.Element, error) {
+	items, err := page.Elements("#creator-editor-topic-container .item")
+	if err != nil {
+		return nil, err
+	}
+	for _, item := range items {
+		// .name 是话题名，浏览数或“新建话题”在另一个子节点。
+		names, err := item.Elements(".name")
+		if err != nil {
+			return nil, err
+		}
+		if len(names) == 0 {
+			continue
+		}
+		name, err := names[0].Text()
+		if err != nil {
+			return nil, err
+		}
+		if !topicTextMatches(name, tag) {
+			continue
+		}
+		visible, err := item.Visible()
+		if err != nil {
+			return nil, err
+		}
+		if visible {
+			return item, nil
+		}
+	}
+	return nil, nil
+}
+
+func topicTextMatches(name, tag string) bool {
+	name = strings.TrimPrefix(strings.TrimSpace(name), "#")
+	return name != "" && strings.EqualFold(name, strings.TrimSpace(tag))
 }
 
 func findTextboxByPlaceholder(page *rod.Page) (*rod.Element, error) {
@@ -1144,6 +1645,169 @@ func isButtonDisabled(btn *rod.Element) bool {
 		return true
 	}
 	return false
+}
+
+const aiDeclarationOption = "笔记含AI合成内容"
+
+func setAIDeclaration(page *rod.Page) error {
+	page = page.Timeout(10 * time.Second)
+	defer page.CancelTimeout()
+	const menu = "div.declaration-drop-down"
+
+	trigger, label, err := findDeclarationControl(page)
+	if err != nil {
+		return err
+	}
+	menus, err := visibleDeclarationElements(page.Elements(menu))
+	if err != nil {
+		return err
+	}
+	if len(menus) == 0 {
+		if label == aiDeclarationOption {
+			return nil
+		}
+		if err := clickDeclarationElement(trigger); err != nil {
+			return errors.Wrap(err, "点击内容类型声明下拉框失败")
+		}
+	}
+
+	ctx := page.GetContext()
+	poll := utils.BackoffSleeper(100*time.Millisecond, 100*time.Millisecond, nil)
+	// 菜单与选项可能分两次挂载，只点击可见的精确匹配项。
+	err = utils.Retry(ctx, poll, func() (bool, error) {
+		options, err := visibleDeclarationElements(page.Elements(menu + " div.d-option-content"))
+		if err != nil {
+			return true, err
+		}
+		for _, option := range options {
+			text, err := option.Text()
+			if err != nil {
+				if ctx.Err() != nil {
+					return true, err
+				}
+				return false, nil
+			}
+			if strings.TrimSpace(text) == aiDeclarationOption {
+				return true, clickDeclarationElement(option)
+			}
+		}
+		return false, nil
+	})
+	if err != nil {
+		return errors.Wrap(err, "等待并选择可见的AI内容声明选项失败")
+	}
+
+	// Vue 可能替换整个控件，每次从当前页面确认展示值与菜单状态。
+	reason := "AI内容声明未生效"
+	err = utils.Retry(ctx, poll, func() (bool, error) {
+		_, label, err := findDeclarationControl(page)
+		if err != nil || label != aiDeclarationOption {
+			reason = "AI内容声明未生效"
+			return false, nil
+		}
+		reason = "内容类型声明下拉菜单未关闭"
+		menus, err := visibleDeclarationElements(page.Elements(menu))
+		if err != nil {
+			return true, err
+		}
+		return len(menus) == 0, nil
+	})
+	return errors.Wrap(err, reason)
+}
+
+// Rod 的 Mouse 绑定原页面，直接调用 CDP 才能沿用元素的超时上下文。
+func clickDeclarationElement(elem *rod.Element) error {
+	if err := elem.WaitEnabled(); err != nil {
+		return err
+	}
+	point, err := elem.WaitInteractable()
+	if err != nil {
+		return err
+	}
+	if err := elem.GetContext().Err(); err != nil {
+		return err
+	}
+	return (proto.InputSynthesizeTapGesture{
+		X:                 point.X,
+		Y:                 point.Y,
+		GestureSourceType: proto.InputGestureSourceTypeMouse,
+	}).Call(elem)
+}
+
+func findDeclarationControl(page *rod.Page) (*rod.Element, string, error) {
+	wrappers, err := visibleDeclarationElements(page.Elements("div.d-select-wrapper"))
+	if err != nil {
+		return nil, "", err
+	}
+	var trigger *rod.Element
+	var label string
+	for _, wrapper := range wrappers {
+		labels, err := wrapper.Elements("div.d-select-content")
+		if err != nil {
+			return nil, "", err
+		}
+		content := wrapper
+		if len(labels) > 0 {
+			// 只读可见的标签，避免隐藏旧节点被当作当前声明。
+			visible, err := visibleDeclarationElements(labels, nil)
+			if err != nil {
+				return nil, "", err
+			}
+			content = visible.First()
+			if content == nil {
+				continue
+			}
+		}
+		text, err := content.Text()
+		if err != nil {
+			return nil, "", err
+		}
+		text = strings.TrimSpace(text)
+		switch text {
+		case "添加内容类型声明", "虚构演绎，仅供娱乐", aiDeclarationOption, "内容包含营销广告", "内容来源声明":
+		default:
+			marked, err := wrapper.Matches(`.declaration-wrapper, [lass~="declaration-wrapper"]`)
+			if err != nil {
+				return nil, "", err
+			}
+			if !marked {
+				continue
+			}
+		}
+		if trigger != nil {
+			return nil, "", errors.New("找到多个可见的内容类型声明下拉框")
+		}
+		trigger, label = content, text
+	}
+	if trigger == nil {
+		return nil, "", errors.New("未找到内容类型声明下拉框")
+	}
+	return trigger, label, nil
+}
+
+// 查询成功且无可见元素时返回 (nil, nil)，查询失败不能当作菜单已关闭。
+func visibleDeclarationElements(elements rod.Elements, err error) (rod.Elements, error) {
+	if err != nil {
+		return nil, err
+	}
+	var visible rod.Elements
+	for _, el := range elements {
+		shown, err := el.Visible()
+		if err != nil {
+			return nil, err
+		}
+		if !shown {
+			continue
+		}
+		shown, err = humanize.CheckVisible(el)
+		if err != nil {
+			return nil, err
+		}
+		if shown {
+			visible = append(visible, el)
+		}
+	}
+	return visible, nil
 }
 
 // bindProducts 绑定商品到发布内容

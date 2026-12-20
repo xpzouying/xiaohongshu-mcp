@@ -27,7 +27,6 @@ func main() {
 	defer b.Close()
 
 	page := b.NewPage()
-	defer page.Close()
 
 	action := xiaohongshu.NewLogin(page)
 

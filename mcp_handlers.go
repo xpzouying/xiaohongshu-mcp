@@ -127,6 +127,7 @@ func (s *AppServer) handlePublishContent(ctx context.Context, args map[string]in
 	content, _ := args["content"].(string)
 	imagePathsInterface, _ := args["images"].([]interface{})
 	tagsInterface, _ := args["tags"].([]interface{})
+	atUsersInterface, _ := args["at_users"].([]interface{})
 	productsInterface, _ := args["products"].([]interface{})
 
 	var imagePaths []string
@@ -150,22 +151,32 @@ func (s *AppServer) handlePublishContent(ctx context.Context, args map[string]in
 		}
 	}
 
+	var atUsers []string
+	for _, u := range atUsersInterface {
+		if uStr, ok := u.(string); ok {
+			atUsers = append(atUsers, uStr)
+		}
+	}
+
 	scheduleAt, _ := args["schedule_at"].(string)
 	visibility := parseVisibility(args)
 
 	isOriginal, _ := args["is_original"].(bool)
+	isAIGenerated, _ := args["is_ai_generated"].(bool)
 
-	logrus.Infof("MCP: 发布内容 - 标题: %s, 图片数量: %d, 标签数量: %d, 定时: %s, 原创: %v, visibility: %s, 商品: %v", title, len(imagePaths), len(tags), scheduleAt, isOriginal, visibility, products)
+	logrus.Infof("MCP: 发布内容 - 标题: %s, 图片数量: %d, 标签数量: %d, @人数: %d, 定时: %s, 原创: %v, AI声明: %v, visibility: %s, 商品: %v", title, len(imagePaths), len(tags), len(atUsers), scheduleAt, isOriginal, isAIGenerated, visibility, products)
 
 	req := &PublishRequest{
-		Title:      title,
-		Content:    content,
-		Images:     imagePaths,
-		Tags:       tags,
-		ScheduleAt: scheduleAt,
-		IsOriginal: isOriginal,
-		Visibility: visibility,
-		Products:   products,
+		Title:         title,
+		Content:       content,
+		Images:        imagePaths,
+		Tags:          tags,
+		AtUsers:       atUsers,
+		ScheduleAt:    scheduleAt,
+		IsOriginal:    isOriginal,
+		IsAIGenerated: isAIGenerated,
+		Visibility:    visibility,
+		Products:      products,
 	}
 
 	result, err := s.xiaohongshuService.PublishContent(ctx, req)
@@ -224,17 +235,21 @@ func (s *AppServer) handlePublishVideo(ctx context.Context, args map[string]inte
 
 	scheduleAt, _ := args["schedule_at"].(string)
 	visibility := parseVisibility(args)
+	isOriginal, _ := args["is_original"].(bool)
+	isAIGenerated, _ := args["is_ai_generated"].(bool)
 
-	logrus.Infof("MCP: 发布视频 - 标题: %s, 标签数量: %d, 定时: %s, visibility: %s, 商品: %v", title, len(tags), scheduleAt, visibility, products)
+	logrus.Infof("MCP: 发布视频 - 标题: %s, 标签数量: %d, 定时: %s, 原创: %v, AI声明: %v, visibility: %s, 商品: %v", title, len(tags), scheduleAt, isOriginal, isAIGenerated, visibility, products)
 
 	req := &PublishVideoRequest{
-		Title:      title,
-		Content:    content,
-		Video:      videoPath,
-		Tags:       tags,
-		ScheduleAt: scheduleAt,
-		Visibility: visibility,
-		Products:   products,
+		Title:         title,
+		Content:       content,
+		Video:         videoPath,
+		Tags:          tags,
+		ScheduleAt:    scheduleAt,
+		IsOriginal:    isOriginal,
+		IsAIGenerated: isAIGenerated,
+		Visibility:    visibility,
+		Products:      products,
 	}
 
 	result, err := s.xiaohongshuService.PublishVideo(ctx, req)
@@ -800,6 +815,36 @@ func (s *AppServer) handleReplyNotification(ctx context.Context, commentID, cont
 	}
 
 	return marshalMCPResult(result, "回复")
+}
+
+// handleGetCreatorStats 获取创作者中心数据看板
+func (s *AppServer) handleGetCreatorStats(ctx context.Context, days int) *MCPToolResult {
+	logrus.Infof("MCP: 获取创作者数据 days=%d", days)
+
+	result, err := s.xiaohongshuService.GetCreatorStats(ctx, days)
+	if err != nil {
+		return &MCPToolResult{
+			Content: []MCPContent{{Type: "text", Text: "获取创作者数据失败: " + err.Error()}},
+			IsError: true,
+		}
+	}
+
+	return marshalMCPResult(result, "获取创作者数据")
+}
+
+// handleGetNoteStats 获取单篇笔记数据详情
+func (s *AppServer) handleGetNoteStats(ctx context.Context, noteID string) *MCPToolResult {
+	logrus.Infof("MCP: 获取笔记数据 note=%s", noteID)
+
+	result, err := s.xiaohongshuService.GetNoteStats(ctx, noteID)
+	if err != nil {
+		return &MCPToolResult{
+			Content: []MCPContent{{Type: "text", Text: "获取笔记数据失败: " + err.Error()}},
+			IsError: true,
+		}
+	}
+
+	return marshalMCPResult(result, "获取笔记数据")
 }
 
 // marshalMCPResult 把结果序列化成 MCP 文本内容。

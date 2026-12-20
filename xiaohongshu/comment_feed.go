@@ -65,15 +65,8 @@ func (f *CommentFeedAction) PostComment(ctx context.Context, feedID, xsecToken, 
 
 	humanize.Delay(ctx, humanize.AfterType)
 
-	submitButton, err := page.Element("div.bottom button.submit")
-	if err != nil {
-		logrus.Warnf("Failed to find submit button: %v", err)
-		return fmt.Errorf("未找到提交按钮: %w", err)
-	}
-
-	if err := humanize.Click(submitButton); err != nil {
-		logrus.Warnf("Failed to click submit button: %v", err)
-		return fmt.Errorf("无法点击提交按钮: %w", err)
+	if err := submitFeedComment(elem2); err != nil {
+		return err
 	}
 
 	humanize.Delay(ctx, humanize.AfterClick)
@@ -85,6 +78,28 @@ func (f *CommentFeedAction) PostComment(ctx context.Context, feedID, xsecToken, 
 	}
 
 	logrus.Infof("Comment posted and verified to feed: %s", feedID)
+	return nil
+}
+
+// submitFeedComment 只点击当前输入框所属编辑器的提交按钮。
+func submitFeedComment(input *rod.Element) error {
+	editor := input.Timeout(8 * time.Second)
+	defer editor.CancelTimeout()
+
+	composers, err := editor.Parents("div.engage-bar")
+	if err != nil {
+		return fmt.Errorf("查找评论编辑器失败: %w", err)
+	}
+	if len(composers) == 0 {
+		return fmt.Errorf("未找到评论编辑器")
+	}
+	submit, err := composers[0].Element("div.bottom button.submit")
+	if err != nil {
+		return fmt.Errorf("未找到评论编辑器的提交按钮: %w", err)
+	}
+	if err := humanize.ClickChecked(submit); err != nil {
+		return fmt.Errorf("无法点击评论提交按钮: %w", err)
+	}
 	return nil
 }
 
@@ -193,14 +208,8 @@ func (f *CommentFeedAction) ReplyToComment(ctx context.Context, feedID, xsecToke
 
 	humanize.Delay(ctx, humanize.AfterType)
 
-	// 查找并点击提交按钮
-	submitBtn, err := page.Element("div.bottom button.submit")
-	if err != nil {
-		return fmt.Errorf("无法找到提交按钮: %w", err)
-	}
-
-	if err := humanize.Click(submitBtn); err != nil {
-		return fmt.Errorf("点击提交按钮失败: %w", err)
+	if err := submitFeedComment(inputEl); err != nil {
+		return err
 	}
 
 	humanize.Delay(ctx, humanize.AfterClick)
@@ -215,7 +224,7 @@ func (f *CommentFeedAction) ReplyToComment(ctx context.Context, feedID, xsecToke
 	return nil
 }
 
-// findCommentElement 滚动查找指定评论：优先按 commentID 命中，否则按 userID 匹配。
+// findCommentElement 滚动查找指定评论：提供 commentID 时精确匹配，仅未提供时按 userID 匹配。
 // 二级评论折叠在「展开 N 条回复」后面，未展开时不在 DOM 里，因此查找过程中要展开。
 func findCommentElement(ctx context.Context, page *rod.Page, commentID, userID string) (*rod.Element, error) {
 	logrus.Infof("开始查找评论 - commentID: %s, userID: %s", commentID, userID)
@@ -297,25 +306,36 @@ func findCommentElement(ctx context.Context, page *rod.Page, commentID, userID s
 
 // lookupComment 在当前已渲染的评论里查找目标，找不到返回 nil。
 func lookupComment(page *rod.Page, commentID, userID string) *rod.Element {
+	return lookupCommentTarget(commentID, userID,
+		func(id string) *rod.Element {
+			if el, err := page.Timeout(2 * time.Second).Element(fmt.Sprintf("#comment-%s", id)); err == nil {
+				return el
+			}
+			return nil
+		},
+		func(id string) *rod.Element {
+			// 一级和二级评论都带 .comment-item；.parent-comment 会把整个楼层一起匹配上。
+			elements, err := page.Timeout(2 * time.Second).Elements(".comment-item")
+			if err != nil {
+				return nil
+			}
+			for _, el := range elements {
+				if userEl, err := el.Timeout(500 * time.Millisecond).Element(fmt.Sprintf(`[data-user-id="%s"]`, id)); err == nil && userEl != nil {
+					return el
+				}
+			}
+			return nil
+		})
+}
+
+// lookupCommentTarget 将评论定位策略与页面查询分开。
+func lookupCommentTarget(commentID, userID string, findByID, findByUserID func(string) *rod.Element) *rod.Element {
 	if commentID != "" {
-		if el, err := page.Timeout(2 * time.Second).Element(fmt.Sprintf("#comment-%s", commentID)); err == nil && el != nil {
-			return el
-		}
+		// 同一用户可能有多条评论；ID 未命中时留给上层展开、滚动后重查，不能按用户兜底。
+		return findByID(commentID)
 	}
-
-	if userID == "" {
-		return nil
-	}
-
-	// 一级和二级评论都带 .comment-item；.parent-comment 会把整个楼层一起匹配上。
-	elements, err := page.Timeout(2 * time.Second).Elements(".comment-item")
-	if err != nil {
-		return nil
-	}
-	for _, el := range elements {
-		if userEl, err := el.Timeout(500 * time.Millisecond).Element(fmt.Sprintf(`[data-user-id="%s"]`, userID)); err == nil && userEl != nil {
-			return el
-		}
+	if userID != "" {
+		return findByUserID(userID)
 	}
 	return nil
 }

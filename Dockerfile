@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.6
 
 # ---- build stage ----
-FROM golang:1.24 AS builder
+FROM golang:1.27.5 AS builder
 
 WORKDIR /src
 # 配置 Go 模块代理为国内源
@@ -87,20 +87,21 @@ RUN mkdir -p /app/data/home /app/data/config /app/images && \
     chmod -R 777 /app/data /app/images
 
 # 4. 下载并解压内置浏览器。构建阶段预置，运行时零下载。
-# 版本号唯一来源：browser/browser_version.txt（Go 也读它，避免两处漂移）。
+# Linux 版本与 Go 共用 browser/browser_version_linux.txt。
 # 从自建 CDN 下载中性文件名，并校验 SHA256。
 #
 # 解压位置必须与 Go 端 EnsureBrowser 找的缓存路径一致：
 # $XDG_CACHE_HOME/xiaohongshu-mcp/browser/<版本>/，这样运行时零下载、也不需要任何参数。
 # 注意 XDG_CACHE_HOME 指向 /app/cache 而非挂载卷内，否则预置的浏览器会被挂载盖掉。
 ENV XDG_CACHE_HOME=/app/cache
-COPY browser/browser_version.txt /tmp/browser_version.txt
+COPY browser/browser_version_linux.txt /tmp/browser_version.txt
 RUN VER="$(cat /tmp/browser_version.txt | tr -d '[:space:]')" && \
     BASE="https://cdn.one-world.ai/browsers/${VER}" && \
     BROWSER_DIR="${XDG_CACHE_HOME}/xiaohongshu-mcp/browser/${VER}" && \
     mkdir -p "${BROWSER_DIR}" && \
     curl -fsSL -o /tmp/browser.tar.xz "${BASE}/linux-x64.tar.xz" && \
-    curl -fsSL "${BASE}/SHA256SUMS" | grep " linux-x64.tar.xz$" | awk '{print $1"  /tmp/browser.tar.xz"}' | sha256sum -c - && \
+    (curl -fsSL "${BASE}/linux-x64.tar.xz.sha256" || curl -fsSL "${BASE}/SHA256SUMS") \
+      | awk '$2 == "linux-x64.tar.xz" {print $1"  /tmp/browser.tar.xz"}' | sha256sum -c - && \
     tar -xJf /tmp/browser.tar.xz -C "${BROWSER_DIR}" --strip-components=1 && \
     rm /tmp/browser.tar.xz /tmp/browser_version.txt && \
     test -x "${BROWSER_DIR}/chrome" && \

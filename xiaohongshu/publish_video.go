@@ -8,51 +8,25 @@ import (
 
 	"github.com/go-rod/rod"
 	"github.com/pkg/errors"
-	"github.com/sirupsen/logrus"
 	"github.com/xpzouying/xiaohongshu-mcp/humanize"
 )
 
 // PublishVideoContent 发布视频内容
 type PublishVideoContent struct {
-	Title        string
-	Content      string
-	Tags         []string
-	VideoPath    string
-	ScheduleTime *time.Time // 定时发布时间，nil 表示立即发布
-	Visibility   string     // 可见范围: "公开可见"(默认), "仅自己可见", "仅互关好友可见"
-	Products     []string   // 商品关键词列表，用于绑定带货商品
+	Title         string
+	Content       string
+	Tags          []string
+	VideoPath     string
+	ScheduleTime  *time.Time // 定时发布时间，nil 表示立即发布
+	IsOriginal    bool       // 是否声明原创
+	IsAIGenerated bool       // 是否声明内容含AI合成
+	Visibility    string     // 可见范围: "公开可见"(默认), "仅自己可见", "仅互关好友可见"
+	Products      []string   // 商品关键词列表，用于绑定带货商品
 }
 
 // NewPublishVideoAction 进入发布页并切换到"上传视频"
 func NewPublishVideoAction(page *rod.Page) (*PublishAction, error) {
-	pp := page.Timeout(300 * time.Second)
-
-	if err := ensureCreatorSession(pp); err != nil {
-		return nil, err
-	}
-
-	if err := pp.Navigate(urlOfPublic); err != nil {
-		return nil, errors.Wrap(err, "导航到发布页面失败")
-	}
-
-	// 使用 WaitLoad 代替 WaitIdle（更宽松）
-	if err := pp.WaitLoad(); err != nil {
-		logrus.Warnf("等待页面加载出现问题: %v，继续尝试", err)
-	}
-	time.Sleep(2 * time.Second)
-
-	if err := pp.WaitDOMStable(time.Second, 0.1); err != nil {
-		logrus.Warnf("等待 DOM 稳定出现问题: %v，继续尝试", err)
-	}
-	time.Sleep(1 * time.Second)
-
-	if err := mustClickPublishTab(pp, "上传视频"); err != nil {
-		return nil, errors.Wrap(err, "切换到上传视频失败")
-	}
-
-	time.Sleep(1 * time.Second)
-
-	return &PublishAction{page: pp}, nil
+	return newPublishAction(page, "上传视频")
 }
 
 // PublishVideo 上传视频并提交
@@ -61,14 +35,13 @@ func (p *PublishAction) PublishVideo(ctx context.Context, content PublishVideoCo
 		return errors.New("视频不能为空")
 	}
 
-	// 重设超时：.Context(ctx) 会替换掉 NewPublishVideoAction 里 Timeout(300s) 的 deadline
 	page := p.page.Context(ctx).Timeout(300 * time.Second)
 
 	if err := uploadVideo(page, content.VideoPath); err != nil {
 		return errors.Wrap(err, "小红书上传视频失败")
 	}
 
-	if err := submitPublishVideo(ctx, page, content.Title, content.Content, content.Tags, content.ScheduleTime, content.Visibility, content.Products); err != nil {
+	if err := submitPublishVideo(ctx, page, content.Title, content.Content, content.Tags, content.ScheduleTime, content.IsOriginal, content.IsAIGenerated, content.Visibility, content.Products); err != nil {
 		return errors.Wrap(err, "小红书发布失败")
 	}
 	return nil
@@ -105,7 +78,7 @@ func uploadVideo(page *rod.Page, videoPath string) error {
 }
 
 // submitPublishVideo 填写标题、正文、标签并点击发布（等待按钮可点击后再提交）
-func submitPublishVideo(ctx context.Context, page *rod.Page, title, content string, tags []string, scheduleTime *time.Time, visibility string, products []string) error {
+func submitPublishVideo(ctx context.Context, page *rod.Page, title, content string, tags []string, scheduleTime *time.Time, isOriginal bool, isAIGenerated bool, visibility string, products []string) error {
 	// 标题
 	titleElem, err := page.Element("div.d-input input")
 	if err != nil {
@@ -124,8 +97,11 @@ func submitPublishVideo(ctx context.Context, page *rod.Page, title, content stri
 	if err := humanize.Type(ctx, contentElem, content); err != nil {
 		return errors.Wrap(err, "输入正文失败")
 	}
-	if err := waitAndClickTitleInput(titleElem); err != nil {
-		return err
+	tryRefocusTitle(page)
+	if len(tags) > 0 {
+		if err := startEditorTail(contentElem); err != nil {
+			return err
+		}
 	}
 	if err := inputTags(ctx, contentElem, tags); err != nil {
 		return err
@@ -144,6 +120,22 @@ func submitPublishVideo(ctx context.Context, page *rod.Page, title, content stri
 	// 设置可见范围
 	if err := setVisibility(page, visibility); err != nil {
 		return errors.Wrap(err, "设置可见范围失败")
+	}
+
+	// 处理原创声明：显式请求了原创但设置失败 → 报错中止，不静默发成非原创（避免"以为原创其实不是"）
+	if isOriginal {
+		if err := setOriginal(page); err != nil {
+			return errors.Wrap(err, "设置原创声明失败（已请求原创，中止发布）")
+		}
+		slog.Info("已声明原创")
+	}
+
+	// 处理 AI 内容声明：显式请求了 AI 声明但设置失败 → 报错中止，避免漏标被限流
+	if isAIGenerated {
+		if err := setAIDeclaration(page); err != nil {
+			return errors.Wrap(err, "设置AI内容声明失败（已请求声明AI合成内容，中止发布）")
+		}
+		slog.Info("已声明笔记含AI合成内容")
 	}
 
 	// 绑定商品

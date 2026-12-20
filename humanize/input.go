@@ -85,11 +85,17 @@ const effectiveOpacityJS = `() => {
 // Visible 判断元素是否可见到足以作为点击目标。取不到样式时按可见处理，
 // 宁可放过也不要挡掉正常元素。
 func Visible(elem *rod.Element) bool {
+	visible, err := CheckVisible(elem)
+	return err != nil || visible
+}
+
+// CheckVisible 按现有点击阈值判断不透明度，并返回样式读取错误。
+func CheckVisible(elem *rod.Element) (bool, error) {
 	res, err := elem.Eval(effectiveOpacityJS)
 	if err != nil {
-		return true
+		return false, err
 	}
-	return res.Value.Num() >= minOpacity
+	return res.Value.Num() >= minOpacity, nil
 }
 
 // 不用 document.elementFromPoint：结果不稳定
@@ -105,6 +111,15 @@ func ensureClickable(elem *rod.Element, pt proto.Point) error {
 }
 
 func Click(elem *rod.Element) error {
+	return click(elem, false)
+}
+
+// ClickChecked 在按下前重新检查实际落点。提交等操作需要避免误点临时出现的浮层。
+func ClickChecked(elem *rod.Element) error {
+	return click(elem, true)
+}
+
+func click(elem *rod.Element, checkHit bool) error {
 	pt, err := elem.WaitInteractable()
 	if err != nil {
 		return err
@@ -129,7 +144,36 @@ func Click(elem *rod.Element) error {
 		return err
 	}
 
+	if checkHit {
+		if err := checkClickHit(elem, target); err != nil {
+			return err
+		}
+	}
 	return pressAndRelease(mouse)
+}
+
+func checkClickHit(elem *rod.Element, point proto.Point) error {
+	page := elem.Page().Context(elem.GetContext())
+	metrics, err := (proto.PageGetLayoutMetrics{}).Call(page)
+	if err != nil {
+		return fmt.Errorf("读取点击位置失败: %w", err)
+	}
+	viewport := metrics.CSSLayoutViewport
+	if viewport == nil {
+		return errors.New("无法确认点击位置：缺少页面视口信息")
+	}
+	hit, err := page.ElementFromPoint(int(point.X)+viewport.PageX, int(point.Y)+viewport.PageY)
+	if err != nil {
+		return fmt.Errorf("无法确认点击位置: %w", err)
+	}
+	matches, err := elem.ContainsElement(hit)
+	if err != nil {
+		return fmt.Errorf("无法确认点击目标: %w", err)
+	}
+	if !matches {
+		return errors.New("点击目标被其他元素遮挡")
+	}
+	return nil
 }
 
 // quadRect 取 quad 的外接矩形。

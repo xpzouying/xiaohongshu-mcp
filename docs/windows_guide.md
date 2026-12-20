@@ -59,51 +59,11 @@
 
 等待下载完
 
-## 2.  解决Windows 11 报病毒问题
+## 2. 安全软件拦截 `leakless.exe`
 
-在运行之前的程序后会报病毒，如下图
+`leakless.exe` 是浏览器依赖用来在程序退出后清理 Chrome 进程的辅助程序。如果安全软件提示已拦截或隔离它，请保持防护开启，并保留隔离记录。
 
-![](https://wdcdn.qpic.cn/MTY4ODg1NTIyMTY1ODI2NQ_79147_lDOh7CnkzJEWiROM_1760067634?w=1761&h=518&type=image/png)
-
-这时候我们需要打开Windows 安全中心（Windows 11 版本演示）
-
-![](https://wdcdn.qpic.cn/MTY4ODg1NTIyMTY1ODI2NQ_436678__HrwxQPD57zZvW5h_1760067781?w=1424&h=932&type=image/png)
-
-点击进入管理设置后，查看最下方的排除项
-
-![](https://wdcdn.qpic.cn/MTY4ODg1NTIyMTY1ODI2NQ_936924_6OPZpwjyICV7NlGc_1760067974?w=1166&h=916&type=image/png)
-
-把之前的错误程序的路径添加进去，如下图
-
-要改成你当前报错的实际路径
-
-![](https://wdcdn.qpic.cn/MTY4ODg1NTIyMTY1ODI2NQ_871687_NBwGzTWJ1RHTQgBQ_1760068159?w=1901&h=439&type=image/png)
-
-![](https://wdcdn.qpic.cn/MTY4ODg1NTIyMTY1ODI2NQ_710523_eExonqwWf2gSc5RD_1760068191?w=1838&h=658&type=image/png)
-
-总结解决路径办法
-
-解决步骤：
-
-1. 打开 Windows 安全中心（Windows Security）。
-
-2. 点击 病毒和威胁防护（Virus & threat protection）。
-
-3. 在“病毒和威胁防护设置”下，点击 管理设置（Manage settings）。
-
-4. 向下滚动，找到并点击 添加或删除排除项（Add or remove exclusions）。
-
-5. 点击 添加排除项（Add an exclusion）。
-
-6. 选择 文件夹（Folder）。
-
-7. 导航到以下路径并选择该文件夹：
-
-```
-C:\Users\你的用户(当前电脑)\AppData\Local\Temp\leakless-amd64-adb80298fa6a3af7ced8b1c9b5f18007
-```
-
-8.  . 确认添加排除项。
+请先确认登录工具来自 [GitHub Releases](https://github.com/xpzouying/xiaohongshu-mcp/releases)。如果最新版仍被拦截，请在 [#935](https://github.com/xpzouying/xiaohongshu-mcp/issues/935) 补充工具版本、Windows 版本、安全软件名称、检测名称和报错文字。请勿上传隔离文件、Cookie 或二维码。
 
 ## 3.  启动程序
 
