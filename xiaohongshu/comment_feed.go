@@ -63,15 +63,8 @@ func (f *CommentFeedAction) PostComment(ctx context.Context, feedID, xsecToken, 
 
 	humanize.Delay(ctx, humanize.AfterType)
 
-	submitButton, err := page.Element("div.bottom button.submit")
-	if err != nil {
-		logrus.Warnf("Failed to find submit button: %v", err)
-		return fmt.Errorf("未找到提交按钮: %w", err)
-	}
-
-	if err := humanize.Click(submitButton); err != nil {
-		logrus.Warnf("Failed to click submit button: %v", err)
-		return fmt.Errorf("无法点击提交按钮: %w", err)
+	if err := submitFeedComment(elem2); err != nil {
+		return err
 	}
 
 	humanize.Delay(ctx, humanize.AfterClick)
@@ -83,6 +76,28 @@ func (f *CommentFeedAction) PostComment(ctx context.Context, feedID, xsecToken, 
 	}
 
 	logrus.Infof("Comment posted and verified to feed: %s", feedID)
+	return nil
+}
+
+// submitFeedComment 只点击当前输入框所属编辑器的提交按钮。
+func submitFeedComment(input *rod.Element) error {
+	editor := input.Timeout(8 * time.Second)
+	defer editor.CancelTimeout()
+
+	composers, err := editor.Parents("div.engage-bar")
+	if err != nil {
+		return fmt.Errorf("查找评论编辑器失败: %w", err)
+	}
+	if len(composers) == 0 {
+		return fmt.Errorf("未找到评论编辑器")
+	}
+	submit, err := composers[0].Element("div.bottom button.submit")
+	if err != nil {
+		return fmt.Errorf("未找到评论编辑器的提交按钮: %w", err)
+	}
+	if err := humanize.ClickChecked(submit); err != nil {
+		return fmt.Errorf("无法点击评论提交按钮: %w", err)
+	}
 	return nil
 }
 
@@ -168,14 +183,8 @@ func (f *CommentFeedAction) ReplyToComment(ctx context.Context, feedID, xsecToke
 
 	humanize.Delay(ctx, humanize.AfterType)
 
-	// 查找并点击提交按钮
-	submitBtn, err := page.Element("div.bottom button.submit")
-	if err != nil {
-		return fmt.Errorf("无法找到提交按钮: %w", err)
-	}
-
-	if err := humanize.Click(submitBtn); err != nil {
-		return fmt.Errorf("点击提交按钮失败: %w", err)
+	if err := submitFeedComment(inputEl); err != nil {
+		return err
 	}
 
 	humanize.Delay(ctx, humanize.AfterClick)
