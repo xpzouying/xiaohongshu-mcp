@@ -942,27 +942,14 @@ func checkPageAccessible(page *rod.Page) error {
 // ========== 数据提取 ==========
 
 func (f *FeedDetailAction) extractFeedDetail(page *rod.Page, feedID string) (*FeedDetailResponse, error) {
-	var result string
-
-	// 使用retry-go来处理可能的DOM查询失败
+	var result *FeedDetailResponse
 	err := retry.Do(
 		func() error {
-			evalResult := page.MustEval(`() => {
-				if (window.__INITIAL_STATE__ &&
-					window.__INITIAL_STATE__.note &&
-					window.__INITIAL_STATE__.note.noteDetailMap) {
-					const noteDetailMap = window.__INITIAL_STATE__.note.noteDetailMap;
-					return JSON.stringify(noteDetailMap);
-				}
-				return "";
-			}`).String()
-
-			if evalResult != "" {
-				result = evalResult
-				return nil
-			}
-			return fmt.Errorf("无法获取初始状态数据")
+			var err error
+			result, err = readFeedDetailState(page, feedID)
+			return err
 		},
+		retry.Context(page.GetContext()),
 		retry.Attempts(3),
 		retry.Delay(200*time.Millisecond),
 		retry.MaxJitter(300*time.Millisecond),
@@ -970,13 +957,19 @@ func (f *FeedDetailAction) extractFeedDetail(page *rod.Page, feedID string) (*Fe
 			logrus.Debugf("提取Feed详情重试 #%d: %v", n, err)
 		}),
 	)
-
 	if err != nil {
 		logrus.Errorf("提取Feed详情失败: %v", err)
-		return nil, fmt.Errorf("提取Feed详情失败: %w", err)
 	}
+	return result, err
+}
 
-	if result == "" {
+func readFeedDetailState(page *rod.Page, feedID string) (*FeedDetailResponse, error) {
+	state, err := page.Eval(`() => JSON.stringify(window.__INITIAL_STATE__?.note?.noteDetailMap ?? null)`)
+	if err != nil {
+		return nil, err
+	}
+	result := state.Value.Str()
+	if result == "null" || result == "" {
 		return nil, errors.ErrNoFeedDetail
 	}
 
