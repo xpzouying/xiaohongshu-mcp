@@ -228,7 +228,7 @@ func registerTools(server *mcp.Server, appServer *AppServer) {
 	mcp.AddTool(server,
 		&mcp.Tool{
 			Name:        "delete_cookies",
-			Description: "删除 cookies 文件，重置登录状态。删除后需要重新登录。",
+			Description: "删除内置浏览器的 cookies 文件，重置登录状态。外接浏览器请在浏览器中退出登录。",
 			Annotations: &mcp.ToolAnnotations{
 				Title:           "Delete Cookies",
 				DestructiveHint: boolPtr(true),
