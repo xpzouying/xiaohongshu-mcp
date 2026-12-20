@@ -3,7 +3,6 @@ package xiaohongshu
 import (
 	"context"
 	"fmt"
-	"regexp"
 	"strings"
 	"time"
 
@@ -65,6 +64,11 @@ func (f *CommentFeedAction) PostComment(ctx context.Context, feedID, xsecToken, 
 
 	humanize.Delay(ctx, humanize.AfterType)
 
+	previous, err := renderedCommentItems(page)
+	if err != nil {
+		return fmt.Errorf("提交前读取已渲染评论失败: %w", err)
+	}
+
 	if err := submitFeedComment(elem2); err != nil {
 		return err
 	}
@@ -72,7 +76,7 @@ func (f *CommentFeedAction) PostComment(ctx context.Context, feedID, xsecToken, 
 	humanize.Delay(ctx, humanize.AfterClick)
 
 	// 就地校验：提交后评论应在评论区渲染出现；未出现则判定失败，避免假成功。
-	if !waitCommentRendered(page, content, 4*time.Second) {
+	if !waitCommentRendered(page, feedID, content, previous, 4*time.Second) {
 		logrus.Warnf("评论提交后未在评论区渲染，判定未成功: feed=%s", feedID)
 		return fmt.Errorf("评论未确认成功：提交后未在评论区出现（可能账号被限制或发送失败），feed: %s", feedID)
 	}
@@ -103,51 +107,93 @@ func submitFeedComment(input *rod.Element) error {
 	return nil
 }
 
-// emoticonRe 匹配小红书表情码，如 [笑哭R]、[偷笑R]。
-var emoticonRe = regexp.MustCompile(`\[[^\[\]]{1,20}\]`)
-
-// splitCommentFragments 按表情码切分内容。表情码在页面上渲染为图片，不出现在
-// innerText 中，全文 includes 必然失配；切分后逐段校验可避免误判未成功。
-func splitCommentFragments(content string) []string {
-	parts := emoticonRe.Split(content, -1)
-	fragments := make([]string, 0, len(parts))
-	for _, p := range parts {
-		if t := strings.TrimSpace(p); t != "" {
-			fragments = append(fragments, t)
+// renderedCommentItems 只记录当前评论区已有的评论，避免把相同的历史评论判为本次提交。
+func renderedCommentItems(page *rod.Page) (map[string]*rod.Element, error) {
+	items, err := page.Elements(`.comments-container .comment-item[id^="comment-"]`)
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[string]*rod.Element, len(items))
+	for _, item := range items {
+		id, err := item.Attribute("id")
+		if err != nil {
+			return nil, err
+		}
+		if id != nil {
+			byID[strings.TrimPrefix(*id, "comment-")] = item
 		}
 	}
-	return fragments
+	return byID, nil
 }
 
-// commentRendered 就地读当前页评论区 DOM，判断指定文本的评论是否已渲染出现。
-// 不重新导航、不滚动——只读已加载的 .comments-container 的可见文本。
-// 内容按表情码切分后逐段校验（表情渲染为图片，不出现在 innerText）。
-func commentRendered(page *rod.Page, content string) bool {
-	fragments := splitCommentFragments(content)
-	if len(fragments) == 0 {
+func commentRendered(page *rod.Page, feedID, content string, previous map[string]*rod.Element) bool {
+	items, err := renderedCommentItems(page)
+	if err != nil {
 		return false
 	}
-	for _, fragment := range fragments {
-		res, err := page.Eval(`(txt) => {
-			const c = document.querySelector('.comments-container');
-			return c ? c.innerText.includes(txt) : false;
-		}`, fragment)
-		if err != nil || !res.Value.Bool() {
-			return false
+	visible := make(map[string]bool)
+	for id, item := range items {
+		if _, existed := previous[id]; existed {
+			continue
 		}
+		has, body, err := item.Has(":scope > .comment-inner-container > .right > .content .note-text")
+		if err != nil || !has {
+			continue
+		}
+		isVisible, err := body.Visible()
+		if err != nil || !isVisible {
+			continue
+		}
+		text, err := body.Text()
+		if err != nil {
+			continue
+		}
+		if strings.TrimSpace(text) == content {
+			hasImage, _, err := body.Has("img")
+			if err == nil && !hasImage {
+				return true
+			}
+		}
+		visible[id] = true
 	}
-	return true
+	if len(visible) == 0 {
+		return false
+	}
+
+	// 表情图片没有文字标识。用同一条已渲染评论的 ID 对回页面数据，核对含表情码的原文。
+	details, err := readFeedDetailState(page, feedID)
+	return err == nil && containsRenderedComment(details.Comments.List, visible, content)
 }
 
-func waitCommentRendered(page *rod.Page, content string, timeout time.Duration) bool {
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		if commentRendered(page, content) {
+func containsRenderedComment(comments []Comment, visible map[string]bool, content string) bool {
+	for _, comment := range comments {
+		if visible[comment.ID] && strings.TrimSpace(comment.Content) == content {
 			return true
 		}
-		time.Sleep(300 * time.Millisecond)
+		if containsRenderedComment(comment.SubComments, visible, content) {
+			return true
+		}
 	}
 	return false
+}
+
+func waitCommentRendered(page *rod.Page, feedID, content string, previous map[string]*rod.Element, timeout time.Duration) bool {
+	check := page.Timeout(timeout)
+	defer check.CancelTimeout()
+	content = strings.TrimSpace(content)
+	if content == "" {
+		return false
+	}
+	for {
+		if commentRendered(check, feedID, content, previous) {
+			return true
+		}
+		select {
+		case <-check.GetContext().Done():
+			return false
+		case <-time.After(300 * time.Millisecond):
+		}
+	}
 }
 
 // ReplyToComment 回复指定评论
@@ -208,6 +254,12 @@ func (f *CommentFeedAction) ReplyToComment(ctx context.Context, feedID, xsecToke
 
 	humanize.Delay(ctx, humanize.AfterType)
 
+	// 查找并点击提交按钮
+	previous, err := renderedCommentItems(page)
+	if err != nil {
+		return fmt.Errorf("提交前读取已渲染评论失败: %w", err)
+	}
+
 	if err := submitFeedComment(inputEl); err != nil {
 		return err
 	}
@@ -215,7 +267,7 @@ func (f *CommentFeedAction) ReplyToComment(ctx context.Context, feedID, xsecToke
 	humanize.Delay(ctx, humanize.AfterClick)
 
 	// 就地校验：回复应在评论区渲染出现，否则判定未成功。
-	if !waitCommentRendered(page, content, 4*time.Second) {
+	if !waitCommentRendered(page, feedID, content, previous, 4*time.Second) {
 		logrus.Warnf("回复提交后未在评论区渲染，判定未成功: feed=%s", feedID)
 		return fmt.Errorf("回复未确认成功：提交后未在评论区出现（可能账号被限制或发送失败）")
 	}
