@@ -24,12 +24,20 @@ import (
 // 内置浏览器的下载分发地址。
 const browserCDNBase = "https://cdn.one-world.ai/browsers"
 
-// browserVersion 是内置浏览器的唯一版本源。升级只改 browser_version.txt 一处，Go 与 Dockerfile 同读。
-//
-//go:embed browser_version.txt
-var browserVersionRaw string
+//go:embed browser_version_linux.txt
+var linuxBrowserVersion string
 
-var browserVersion = strings.TrimSpace(browserVersionRaw)
+//go:embed browser_version_macos.txt
+var macOSBrowserVersion string
+
+//go:embed browser_version_windows.txt
+var windowsBrowserVersion string
+
+var browserVersion = strings.TrimSpace(map[string]string{
+	"linux":   linuxBrowserVersion,
+	"darwin":  macOSBrowserVersion,
+	"windows": windowsBrowserVersion,
+}[runtime.GOOS])
 
 func browserURL(name string) string {
 	return browserCDNBase + "/" + browserVersion + "/" + name
@@ -125,7 +133,7 @@ func EnsureBrowser() (string, error) {
 	return bin, nil
 }
 
-// verifySHA256 下载同目录的 SHA256SUMS，校验 asset 的哈希。
+// verifySHA256 根据发布清单校验下载的文件。
 func verifySHA256(archivePath, asset string) error {
 	want, err := fetchExpectedSHA(asset)
 	if err != nil {
@@ -148,13 +156,24 @@ func verifySHA256(archivePath, asset string) error {
 }
 
 func fetchExpectedSHA(asset string) (string, error) {
-	resp, err := (&http.Client{Timeout: 30 * time.Second}).Get(browserURL("SHA256SUMS"))
+	client := &http.Client{Timeout: 30 * time.Second}
+	manifest := asset + ".sha256"
+	resp, err := client.Get(browserURL(manifest))
 	if err != nil {
 		return "", err
 	}
+	// 旧版发布包使用共用校验清单。
+	if resp.StatusCode == http.StatusNotFound {
+		resp.Body.Close()
+		manifest = "SHA256SUMS"
+		resp, err = client.Get(browserURL(manifest))
+		if err != nil {
+			return "", err
+		}
+	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("获取 SHA256SUMS: HTTP %d", resp.StatusCode)
+		return "", fmt.Errorf("获取 %s: HTTP %d", manifest, resp.StatusCode)
 	}
 	sc := bufio.NewScanner(resp.Body)
 	for sc.Scan() {
@@ -164,7 +183,10 @@ func fetchExpectedSHA(asset string) (string, error) {
 			return fields[0], nil
 		}
 	}
-	return "", fmt.Errorf("SHA256SUMS 中未找到 %s", asset)
+	if err := sc.Err(); err != nil {
+		return "", err
+	}
+	return "", fmt.Errorf("%s 中未找到 %s", manifest, asset)
 }
 
 func findBinary(dir, binName string) string {
