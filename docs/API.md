@@ -242,6 +242,7 @@ Content-Type: application/json
   "title": "视频标题",
   "content": "视频内容描述",
   "video": "/Users/username/Videos/video.mp4",
+  "cover": "/Users/username/Pictures/cover.png",
   "tags": ["标签1", "标签2"],
   "visibility": "公开可见"
 }
@@ -251,6 +252,7 @@ Content-Type: application/json
 - `title` (string, required): 视频标题
 - `content` (string, required): 视频内容描述
 - `video` (string, required): 本地视频文件绝对路径
+- `cover` (string, optional) 指定本地 PNG 或 JPEG 封面图片的绝对路径。省略时保留平台默认封面。文件大小上限为 20 MiB，最多 3600 万像素。若上传失败或提交前无法确认封面预览，工具会停止提交。
 - `tags` (array, optional): 标签数组
 - `schedule_at` (string, optional): 定时发布时间，ISO8601 格式如 `2024-01-20T10:30:00+08:00`，支持1小时至14天内。不填则立即发布
 - `is_ai_generated` (boolean, optional): 是否声明内容含AI合成，`true` 为勾选「笔记含AI合成内容」，设置失败会报错中止发布；不填或 `false` 则跳过操作（保持页面默认）
@@ -265,6 +267,7 @@ Content-Type: application/json
     "title": "视频标题",
     "content": "视频内容描述",
     "video": "/Users/username/Videos/video.mp4",
+    "cover_applied": true,
     "status": "发布完成"
   },
   "message": "视频发布成功"
@@ -272,6 +275,7 @@ Content-Type: application/json
 ```
 
 **注意事项:**
+- `cover_applied` 仅在指定封面并成功发布时返回。图片和视频路径均相对于运行服务的主机，容器部署时请使用挂载后的绝对路径。参见[自定义封面验证示例](../assets/video-cover-checks.png)。
 - 仅支持本地视频文件路径，不支持 HTTP 链接
 - 视频处理时间较长，请耐心等待
 - 建议视频文件大小不超过 1GB

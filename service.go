@@ -70,6 +70,7 @@ type PublishVideoRequest struct {
 	Title         string   `json:"title" binding:"required"`
 	Content       string   `json:"content" binding:"required"`
 	Video         string   `json:"video" binding:"required"`
+	Cover         *string  `json:"cover,omitempty"`
 	Tags          []string `json:"tags,omitempty"`
 	ScheduleAt    string   `json:"schedule_at,omitempty"`     // 定时发布时间，ISO8601格式，为空则立即发布
 	IsOriginal    bool     `json:"is_original,omitempty"`     // 是否声明原创
@@ -80,10 +81,11 @@ type PublishVideoRequest struct {
 
 // PublishVideoResponse 发布视频响应
 type PublishVideoResponse struct {
-	Title   string `json:"title"`
-	Content string `json:"content"`
-	Video   string `json:"video"`
-	Status  string `json:"status"`
+	Title        string `json:"title"`
+	Content      string `json:"content"`
+	Video        string `json:"video"`
+	CoverApplied bool   `json:"cover_applied,omitempty"`
+	Status       string `json:"status"`
 }
 
 // FeedsListResponse Feeds列表响应
@@ -303,6 +305,10 @@ func (s *XiaohongshuService) PublishVideo(ctx context.Context, req *PublishVideo
 	if req.Video == "" {
 		return nil, fmt.Errorf("必须提供本地视频文件")
 	}
+	cover, err := xiaohongshu.LoadVideoCover(req.Cover)
+	if err != nil {
+		return nil, fmt.Errorf("未提交，封面检查失败，%w", err)
+	}
 	if _, err := os.Stat(req.Video); err != nil {
 		return nil, fmt.Errorf("视频文件不存在或不可访问: %v", err)
 	}
@@ -333,6 +339,7 @@ func (s *XiaohongshuService) PublishVideo(ctx context.Context, req *PublishVideo
 	}
 
 	content := xiaohongshu.PublishVideoContent{
+		Cover:         cover,
 		Title:         req.Title,
 		Content:       req.Content,
 		Tags:          req.Tags,
@@ -349,10 +356,11 @@ func (s *XiaohongshuService) PublishVideo(ctx context.Context, req *PublishVideo
 	}
 
 	resp := &PublishVideoResponse{
-		Title:   req.Title,
-		Content: req.Content,
-		Video:   req.Video,
-		Status:  "发布完成",
+		CoverApplied: cover != nil,
+		Title:        req.Title,
+		Content:      req.Content,
+		Video:        req.Video,
+		Status:       "发布完成",
 	}
 	return resp, nil
 }
