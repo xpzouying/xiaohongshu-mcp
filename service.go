@@ -359,7 +359,7 @@ func (s *XiaohongshuService) PublishVideo(ctx context.Context, req *PublishVideo
 
 // publishVideo 执行视频发布
 func (s *XiaohongshuService) publishVideo(ctx context.Context, content xiaohongshu.PublishVideoContent) error {
-	b := newBrowser()
+	b := newBrowser(browser.WithVideoUpload())
 	defer b.Close()
 
 	page := b.NewPage()
@@ -632,11 +632,9 @@ func (s *XiaohongshuService) ReplyNotification(ctx context.Context, commentID, c
 
 // 不要再 defer page.Close()：rod 的 Page.Close 用不带超时的 ctx 等 TargetDestroyed，
 // 页面卡住时会永远等下去，b.Close() 就轮不到执行（#932）。
-func newBrowser() *headless_browser.Browser {
-	return browser.NewBrowser(configs.IsHeadless(),
-		browser.WithFingerprintSeed(configs.FingerprintSeed()),
-		browser.WithProxy(configs.Proxy()),
-	)
+func newBrowser(options ...browser.Option) *headless_browser.Browser {
+	options = append(options, browser.WithFingerprintSeed(configs.FingerprintSeed()), browser.WithProxy(configs.Proxy()))
+	return browser.NewBrowser(configs.IsHeadless(), options...)
 }
 
 func saveCookies(page *rod.Page) error {

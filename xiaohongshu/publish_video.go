@@ -30,12 +30,28 @@ func NewPublishVideoAction(page *rod.Page) (*PublishAction, error) {
 }
 
 // PublishVideo 上传视频并提交
-func (p *PublishAction) PublishVideo(ctx context.Context, content PublishVideoContent) error {
+func (p *PublishAction) PublishVideo(ctx context.Context, content PublishVideoContent) (err error) {
 	if content.VideoPath == "" {
 		return errors.New("视频不能为空")
 	}
 
-	page := p.page.Context(ctx).Timeout(300 * time.Second)
+	ctx, stop := context.WithTimeout(ctx, 5*time.Minute)
+	defer stop()
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	attempt := &videoAttempt{stage: "select_file"}
+	ctx = context.WithValue(ctx, videoKey{}, attempt)
+	page := p.page.Context(ctx)
+	watchVideo(ctx, page, cancel)
+	defer func() {
+		if err != nil {
+			if cause := context.Cause(ctx); cause != nil {
+				err = cause
+			}
+			err = attempt.failure(err)
+		}
+	}()
+	videoPhase(ctx, "select_file")
 
 	if err := uploadVideo(page, content.VideoPath); err != nil {
 		return errors.Wrap(err, "小红书上传视频失败")
@@ -49,37 +65,42 @@ func (p *PublishAction) PublishVideo(ctx context.Context, content PublishVideoCo
 
 // uploadVideo 上传单个本地视频
 func uploadVideo(page *rod.Page, videoPath string) error {
-	pp := page.Timeout(5 * time.Minute) // 视频处理耗时更长
+	pp := page.Timeout(5 * time.Minute)
+	defer pp.CancelTimeout()
 
 	if _, err := os.Stat(videoPath); os.IsNotExist(err) {
 		return errors.Wrapf(err, "视频文件不存在: %s", videoPath)
 	}
 
 	// 寻找文件上传输入框（与图文一致的 class，或退回到 input[type=file]）
-	var fileInput *rod.Element
-	var err error
-	fileInput, err = pp.Element(".upload-input")
-	if err != nil || fileInput == nil {
-		fileInput, err = pp.Element("input[type='file']")
-		if err != nil || fileInput == nil {
-			return errors.New("未找到视频上传输入框")
-		}
+	picker := pp.Timeout(15 * time.Second)
+	defer picker.CancelTimeout()
+	found, fileInput, err := picker.Has(".upload-input")
+	if err == nil && !found {
+		fileInput, err = picker.Element("input[type=file]")
+	}
+	if err != nil {
+		return errors.Wrap(err, "未找到视频上传输入框")
 	}
 
-	fileInput.MustSetFiles(videoPath)
+	if err := fileInput.SetFiles([]string{videoPath}); err != nil {
+		return errors.Wrap(err, "选择视频失败")
+	}
+	videoPhase(pp.GetContext(), "wait_video")
 
 	// 对于视频，等待发布按钮变为可点击即表示处理完成
-	btn, err := waitForPublishButtonClickable(pp, 10*time.Minute)
+	_, err = waitForPublishButtonClickable(pp, 5*time.Minute)
 	if err != nil {
 		return err
 	}
-	slog.Info("视频上传/处理完成，发布按钮可点击", "btn", btn)
+	slog.Info("视频上传/处理完成，发布按钮可点击")
 	return nil
 }
 
 // submitPublishVideo 填写标题、正文、标签并点击发布（等待按钮可点击后再提交）
 func submitPublishVideo(ctx context.Context, page *rod.Page, title, content string, tags []string, scheduleTime *time.Time, isOriginal bool, isAIGenerated bool, visibility string, products []string) error {
 	// 标题
+	videoPhase(ctx, "title")
 	titleElem, err := page.Element("div.d-input input")
 	if err != nil {
 		return errors.Wrap(err, "查找标题输入框失败")
@@ -90,6 +111,7 @@ func submitPublishVideo(ctx context.Context, page *rod.Page, title, content stri
 	humanize.Delay(ctx, humanize.AfterType)
 
 	// 正文 + 标签
+	videoPhase(ctx, "body")
 	contentElem, err := getContentElement(page, contentElemTimeout)
 	if err != nil {
 		return err
@@ -103,12 +125,14 @@ func submitPublishVideo(ctx context.Context, page *rod.Page, title, content stri
 			return err
 		}
 	}
+	videoPhase(ctx, "tags")
 	if err := inputTags(ctx, contentElem, tags); err != nil {
 		return err
 	}
 
 	humanize.Delay(ctx, humanize.AfterType)
 
+	videoPhase(ctx, "options")
 	// 处理定时发布
 	if scheduleTime != nil {
 		if err := setSchedulePublish(ctx, page, *scheduleTime); err != nil {
@@ -132,6 +156,7 @@ func submitPublishVideo(ctx context.Context, page *rod.Page, title, content stri
 
 	// 处理 AI 内容声明：显式请求了 AI 声明但设置失败 → 报错中止，避免漏标被限流
 	if isAIGenerated {
+		videoPhase(ctx, "ai_declaration")
 		if err := setAIDeclaration(page); err != nil {
 			return errors.Wrap(err, "设置AI内容声明失败（已请求声明AI合成内容，中止发布）")
 		}
@@ -148,5 +173,6 @@ func submitPublishVideo(ctx context.Context, page *rod.Page, title, content stri
 	}
 
 	// 校验发布真的成功（成功跳转离开发布页），未跳转判失败——消除假成功
+	videoPhase(ctx, "confirm")
 	return waitPublishSuccess(page, 15*time.Second)
 }

@@ -3,6 +3,7 @@ package browser
 import (
 	"fmt"
 	"net/url"
+	"runtime"
 	"strings"
 
 	"github.com/sirupsen/logrus"
@@ -11,6 +12,7 @@ import (
 )
 
 type browserConfig struct {
+	videoUpload bool
 	// fingerprintSeed 固定指纹 seed；>0 时钉死，同账号每次同一套指纹。0 = 每次随机。
 	fingerprintSeed int
 	// proxy 代理地址；非空时启用。
@@ -62,28 +64,13 @@ func NewBrowser(headless bool, options ...Option) *headless_browser.Browser {
 		panic(fmt.Sprintf("内置浏览器不可用，拒绝启动: %v", err))
 	}
 
-	opts := []headless_browser.Option{
-		headless_browser.WithHeadless(headless),
-		// 用内置浏览器的默认配置，不强制 UA。
-		headless_browser.WithFingerprint(""), // 空 = 按运行 OS 自动：Linux→windows，mac→macos
-		headless_browser.WithStealthJS(false),
-		headless_browser.WithLanguage("zh-CN"), // 面向小红书
-		// 品牌报 Chrome。
-		// 注：hardware-concurrency 不设，交给 seed 派生。
-		headless_browser.WithExtraFlags(map[string]string{"fingerprint-brand": "Chrome"}),
-	}
+	opts := launchOptions(headless, cfg, runtime.GOOS)
 	opts = append(opts, headless_browser.WithChromeBinPath(binPath))
 
 	// 代理（由调用方经 Option 传入，env 读取放在入口层）。
 	if cfg.proxy != "" {
 		opts = append(opts, headless_browser.WithProxy(cfg.proxy))
 		logrus.Infof("Using proxy: %s", maskProxyCredentials(cfg.proxy))
-	}
-
-	// 固定指纹 seed（由调用方经 Option 传入，env 读取放在入口层）。
-	if cfg.fingerprintSeed > 0 {
-		opts = append(opts, headless_browser.WithFingerprintSeed(cfg.fingerprintSeed))
-		logrus.Infof("fingerprint seed pinned: %d", cfg.fingerprintSeed)
 	}
 
 	// 加载 cookies
@@ -98,4 +85,27 @@ func NewBrowser(headless bool, options ...Option) *headless_browser.Browser {
 	}
 
 	return headless_browser.New(opts...)
+}
+
+// WithVideoUpload 仅用于视频发布。每次启动使用独立配置，不影响其他工具。
+func WithVideoUpload() Option {
+	return func(cfg *browserConfig) { cfg.videoUpload = true }
+}
+
+func launchOptions(headless bool, cfg *browserConfig, platform string) []headless_browser.Option {
+	opts := []headless_browser.Option{
+		headless_browser.WithHeadless(headless),
+		headless_browser.WithStealthJS(false),
+		headless_browser.WithLanguage("zh-CN"),
+	}
+	if platform == "windows" && cfg.videoUpload {
+		// Windows 内置 Chromium 150 的画布读取在此配置下可导致渲染进程退出（#954）。
+		return append(opts, headless_browser.WithExtraFlags(map[string]string{"lang": "zh-CN"}))
+	}
+	opts = append(opts, headless_browser.WithFingerprint(""),
+		headless_browser.WithExtraFlags(map[string]string{"fingerprint-brand": "Chrome"}))
+	if cfg.fingerprintSeed > 0 {
+		opts = append(opts, headless_browser.WithFingerprintSeed(cfg.fingerprintSeed))
+	}
+	return opts
 }

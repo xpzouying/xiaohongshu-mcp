@@ -436,13 +436,18 @@ func waitPublishSuccess(page *rod.Page, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	for {
 		if info, err := page.Info(); err == nil && !strings.Contains(info.URL, "/publish/publish") {
-			slog.Info("发布成功，已跳转离开发布页", "url", info.URL)
+			if videoAttemptFrom(page.GetContext()) != nil && !videoRedirectOK(info.URL) {
+				return errors.New("提交后页面异常，无法确认发布")
+			}
+			slog.Info("已跳转离开发布页")
 			return nil
 		}
 		if time.Now().After(deadline) {
 			return errors.New("发布未确认成功：点击发布后未跳转离开发布页（可能校验未过或被拦截）")
 		}
-		time.Sleep(500 * time.Millisecond)
+		if err := waitUnlessCancelled(page.GetContext(), 500*time.Millisecond); err != nil {
+			return err
+		}
 	}
 }
 
@@ -458,9 +463,11 @@ func clickPublishButton(page *rod.Page) error {
 	}
 
 	if btn.isWidget {
+		videoPhase(page.GetContext(), "submitting")
 		return clickPublishWidget(page, btn.elem)
 	}
 
+	videoPhase(page.GetContext(), "submitting")
 	if err := humanize.Click(btn.elem); err != nil {
 		return errors.Wrap(err, "点击发布按钮失败")
 	}
@@ -475,20 +482,37 @@ func waitForPublishButtonClickable(page *rod.Page, maxWait time.Duration) (*publ
 
 	slog.Info("开始等待发布按钮可点击")
 
+	ctx := page.GetContext()
 	for time.Since(start) < maxWait {
+		if err := context.Cause(ctx); err != nil {
+			return nil, err
+		}
 		btn, disabledReason, err := findPublishButton(page)
 		if err != nil {
+			if cause := context.Cause(ctx); cause != nil {
+				return nil, cause
+			}
 			slog.Warn("查找发布按钮失败，继续等待", "error", err)
-			time.Sleep(interval)
+			if err := waitUnlessCancelled(ctx, interval); err != nil {
+				return nil, err
+			}
 			continue
 		}
 		if btn != nil && disabledReason == "" {
+			if cause := context.Cause(ctx); cause != nil {
+				return nil, cause
+			}
 			return btn, nil
 		}
 		if disabledReason != "" {
 			lastDisabledReason = disabledReason
 		}
-		time.Sleep(interval)
+		if err := waitUnlessCancelled(ctx, interval); err != nil {
+			return nil, err
+		}
+	}
+	if err := context.Cause(ctx); err != nil {
+		return nil, err
 	}
 
 	if lastDisabledReason != "" {
@@ -707,7 +731,9 @@ func getContentElement(page *rod.Page, timeout time.Duration) (*rod.Element, err
 		if time.Now().After(deadline) {
 			return nil, errors.Wrap(err, "查找正文输入框失败")
 		}
-		time.Sleep(300 * time.Millisecond)
+		if err := waitUnlessCancelled(page.GetContext(), 300*time.Millisecond); err != nil {
+			return nil, err
+		}
 	}
 }
 
