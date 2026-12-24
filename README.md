@@ -863,7 +863,7 @@ npx mcporter list xiaohongshu-mcp
   - `is_ai_generated`: 是否声明内容含AI合成（可选），`true` 为勾选「笔记含AI合成内容」，不填或 `false` 保持页面默认
   - `visibility`: 可见范围（可选），支持 `公开可见`（默认）、`仅自己可见`、`仅互关好友可见`
   - `products`: 商品关键词列表（可选），用于绑定带货商品。填写商品名称或商品ID，系统会自动搜索并选择第一个匹配结果。需账号已开通商品功能。示例: [面膜, 防晒霜SPF50]
-- `publish_with_video` - 发布视频内容到小红书（必需：title, content, video）
+- `publish_with_video` - 发布视频内容到小红书（必需：title, content, video，可选 `cover` 指定本地 PNG 或 JPEG 封面的绝对路径）
   - `video`: 本地视频文件绝对路径（仅支持单个视频文件）
   - `tags`: 话题标签列表（可选），如 `["美食", "旅行", "生活"]`
   - `schedule_at`: 定时发布时间（可选），ISO8601 格式，支持 1 小时至 14 天内

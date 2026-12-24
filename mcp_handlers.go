@@ -252,6 +252,13 @@ func (s *AppServer) handlePublishVideo(ctx context.Context, args map[string]inte
 		Products:      products,
 	}
 
+	if value, ok := args["cover"]; ok {
+		cover, valid := value.(string)
+		if !valid {
+			return &MCPToolResult{IsError: true, Content: []MCPContent{{Type: "text", Text: "未提交，cover 必须是本地图片路径"}}}
+		}
+		req.Cover = &cover
+	}
 	result, err := s.xiaohongshuService.PublishVideo(ctx, req)
 	if err != nil {
 		return &MCPToolResult{
@@ -264,6 +271,9 @@ func (s *AppServer) handlePublishVideo(ctx context.Context, args map[string]inte
 	}
 
 	resultText := fmt.Sprintf("视频发布成功: %+v", result)
+	if result.CoverApplied {
+		resultText = "视频发布成功，自定义封面已应用"
+	}
 	return &MCPToolResult{
 		Content: []MCPContent{{
 			Type: "text",

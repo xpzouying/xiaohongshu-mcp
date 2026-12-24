@@ -35,6 +35,7 @@ type PublishVideoArgs struct {
 	Title         string   `json:"title" jsonschema:"内容标题（小红书限制：最多20个中文字或英文单词）"`
 	Content       string   `json:"content" jsonschema:"正文内容，不包含以#开头的标签内容，所有话题标签都用tags参数来生成和提供即可"`
 	Video         string   `json:"video" jsonschema:"本地视频绝对路径（仅支持单个视频文件，如:/Users/user/video.mp4）"`
+	Cover         *string  `json:"cover,omitempty" jsonschema:"视频封面图片的本地绝对路径（PNG 或 JPEG）。省略时使用默认封面，指定后无法确认应用则不提交。"`
 	Tags          []string `json:"tags,omitempty" jsonschema:"话题标签列表（可选参数），如 [美食, 旅行, 生活]"`
 	ScheduleAt    string   `json:"schedule_at,omitempty" jsonschema:"定时发布时间（可选），ISO8601格式如 2024-01-20T10:30:00+08:00，支持1小时至14天内。不填则立即发布"`
 	IsOriginal    bool     `json:"is_original,omitempty" jsonschema:"是否声明原创（可选），true为声明原创，false或不填则不声明"`
@@ -431,7 +432,7 @@ func registerTools(server *mcp.Server, appServer *AppServer) {
 	mcp.AddTool(server,
 		&mcp.Tool{
 			Name:        "publish_with_video",
-			Description: "发布小红书视频内容（仅支持本地单个视频文件）",
+			Description: "发布小红书视频内容（本地单个视频文件，可选本地封面）",
 			Annotations: &mcp.ToolAnnotations{
 				Title:           "Publish Video",
 				DestructiveHint: boolPtr(true),
@@ -448,6 +449,9 @@ func registerTools(server *mcp.Server, appServer *AppServer) {
 				"is_ai_generated": args.IsAIGenerated,
 				"visibility":      args.Visibility,
 				"products":        convertStringsToInterfaces(args.Products),
+			}
+			if args.Cover != nil {
+				argsMap["cover"] = *args.Cover
 			}
 			result := appServer.handlePublishVideo(ctx, argsMap)
 			return convertToMCPResult(result), nil, nil

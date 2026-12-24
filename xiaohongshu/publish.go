@@ -421,7 +421,7 @@ func submitPublish(ctx context.Context, page *rod.Page, title, content string, t
 		return errors.Wrap(err, "绑定商品失败")
 	}
 
-	if err := clickPublishButton(page); err != nil {
+	if err := clickPublishButton(page, nil); err != nil {
 		return err
 	}
 
@@ -451,9 +451,18 @@ type publishButton struct {
 	isWidget bool
 }
 
-func clickPublishButton(page *rod.Page) error {
+func clickPublishButton(page *rod.Page, proof *coverProof) error {
 	btn, err := waitForPublishButtonClickable(page, 15*time.Second)
 	if err != nil {
+		return err
+	}
+
+	if proof != nil {
+		if err := proof.check(page); err != nil {
+			return err
+		}
+	}
+	if err := context.Cause(page.GetContext()); err != nil {
 		return err
 	}
 

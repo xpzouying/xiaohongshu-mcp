@@ -16,6 +16,7 @@ type PublishVideoContent struct {
 	Title         string
 	Content       string
 	Tags          []string
+	Cover         *VideoCover
 	VideoPath     string
 	ScheduleTime  *time.Time // 定时发布时间，nil 表示立即发布
 	IsOriginal    bool       // 是否声明原创
@@ -41,7 +42,11 @@ func (p *PublishAction) PublishVideo(ctx context.Context, content PublishVideoCo
 		return errors.Wrap(err, "小红书上传视频失败")
 	}
 
-	if err := submitPublishVideo(ctx, page, content.Title, content.Content, content.Tags, content.ScheduleTime, content.IsOriginal, content.IsAIGenerated, content.Visibility, content.Products); err != nil {
+	proof, err := applyVideoCover(page, content.Cover)
+	if err != nil {
+		return errors.Wrap(err, "未提交，无法应用视频封面")
+	}
+	if err := submitPublishVideo(ctx, page, content, proof); err != nil {
 		return errors.Wrap(err, "小红书发布失败")
 	}
 	return nil
@@ -78,7 +83,13 @@ func uploadVideo(page *rod.Page, videoPath string) error {
 }
 
 // submitPublishVideo 填写标题、正文、标签并点击发布（等待按钮可点击后再提交）
-func submitPublishVideo(ctx context.Context, page *rod.Page, title, content string, tags []string, scheduleTime *time.Time, isOriginal bool, isAIGenerated bool, visibility string, products []string) error {
+func submitPublishVideo(ctx context.Context, page *rod.Page, video PublishVideoContent, proof *coverProof) error {
+	title, content, tags := video.Title, video.Content, video.Tags
+	scheduleTime, isOriginal, isAIGenerated := video.ScheduleTime, video.IsOriginal, video.IsAIGenerated
+	visibility, products := video.Visibility, video.Products
+	if video.Cover != nil && proof == nil {
+		return errors.New("缺少封面确认记录")
+	}
 	// 标题
 	titleElem, err := page.Element("div.d-input input")
 	if err != nil {
@@ -143,7 +154,7 @@ func submitPublishVideo(ctx context.Context, page *rod.Page, title, content stri
 		return errors.Wrap(err, "绑定商品失败")
 	}
 
-	if err := clickPublishButton(page); err != nil {
+	if err := clickPublishButton(page, proof); err != nil {
 		return err
 	}
 
