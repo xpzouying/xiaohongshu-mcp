@@ -94,3 +94,9 @@ npx @modelcontextprotocol/inspector
 ![](https://wdcdn.qpic.cn/MTY4ODg1NTIyMTY1ODI2NQ_861647_Lo0xw1oXyLKD5A2Y_1760165693?w=1074&h=452&type=image/png)
 
 ![](https://wdcdn.qpic.cn/MTY4ODg1NTIyMTY1ODI2NQ_260079_5FFeEfMTVXaLGXoz_1760165797?w=1905&h=937&type=image/png)
+
+## 视频发布停在等待发布按钮
+
+如果日志中出现 `wait_video` 和渲染进程退出码，请先确认退出发生在提交前还是提交后。提示「未提交」时，可以检查视频文件和内置浏览器版本后重试。若提示「已尝试提交」，请先核对创作者中心的笔记列表，避免重复发布。
+
+在 Windows 的内置 Chromium 150 上，读取画布像素时可能触发渲染进程退出。视频发布会单独调整启动参数。其他操作继续使用原有设置。参见 [#954 的复现步骤](https://github.com/xpzouying/xiaohongshu-mcp/issues/954) 和 [离线抽帧对照结果](../assets/windows-video-checks.png)。
