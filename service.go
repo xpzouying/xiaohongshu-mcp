@@ -600,6 +600,16 @@ func (s *XiaohongshuService) GetCreatorStats(ctx context.Context, days int) (*xi
 	return xiaohongshu.NewCreatorStatsAction(page).Overview(ctx, days)
 }
 
+// EditNoteTitle 在独立的创作者中心会话内完成核对、编辑和回读。
+func (s *XiaohongshuService) EditNoteTitle(ctx context.Context, edit xiaohongshu.TitleEdit) (*xiaohongshu.TitleEditResult, error) {
+	if err := edit.Validate(); err != nil {
+		return nil, err
+	}
+	b := newBrowser()
+	defer b.Close()
+	return edit.Apply(ctx, b.NewPage())
+}
+
 // GetNoteStats 获取单篇笔记的数据详情
 func (s *XiaohongshuService) GetNoteStats(ctx context.Context, noteID string) (*xiaohongshu.NoteStats, error) {
 	b := newBrowser()

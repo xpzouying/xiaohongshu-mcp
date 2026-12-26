@@ -869,6 +869,9 @@ After successful connection, you can use the following MCP tools:
   - `is_ai_generated`: Declare AI-generated content (optional), `true` selects "笔记含AI合成内容", omitted or `false` leaves the page default unchanged
   - `visibility`: Visibility scope (optional), supports `公开可见` / public (default), `仅自己可见` / self-only, `仅互关好友可见` / mutual-followers-only
   - `products`: Product keyword list (optional), used to attach products for social commerce. Provide a product name or product ID; the system searches automatically and picks the first match. Requires the product feature to be enabled on your account. Example: [面膜, 防晒霜SPF50]
+- `edit_note_title` - Edit the title of one of your published notes. Check the ID and current title with `get_my_profile` first.
+  - Supply `note_id`, `expected_title` (the full current title) and `new_title` (up to 20 characters). Set `preview` to `true` to check the editor without making changes. The default is `false`.
+  - The note must be editable in the current list in Creator Center. An existing match returns `unchanged`. A different current title stops the edit. Only a verified readback returns `updated`. If the result is `unconfirmed`, check the note later before attempting another edit.
 - `list_feeds` - Get RedNote homepage recommendation list (no parameters)
 - `search_feeds` - Search RedNote content (required: keyword)
   - `filters`: Filter options (optional). Values must be passed exactly as the Chinese strings below — they match the labels on the RedNote filter panel.

@@ -832,6 +832,16 @@ func (s *AppServer) handleGetCreatorStats(ctx context.Context, days int) *MCPToo
 	return marshalMCPResult(result, "获取创作者数据")
 }
 
+func (s *AppServer) handleEditNoteTitle(ctx context.Context, args EditNoteTitleArgs) *MCPToolResult {
+	result, err := s.xiaohongshuService.EditNoteTitle(ctx, xiaohongshu.TitleEdit{
+		NoteID: args.NoteID, ExpectedTitle: args.ExpectedTitle, NewTitle: args.NewTitle, Preview: args.Preview,
+	})
+	if err != nil {
+		return &MCPToolResult{IsError: true, Content: []MCPContent{{Type: "text", Text: "修改笔记标题失败: " + err.Error()}}}
+	}
+	return marshalMCPResult(result, "修改笔记标题")
+}
+
 // handleGetNoteStats 获取单篇笔记数据详情
 func (s *AppServer) handleGetNoteStats(ctx context.Context, noteID string) *MCPToolResult {
 	logrus.Infof("MCP: 获取笔记数据 note=%s", noteID)

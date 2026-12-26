@@ -870,6 +870,9 @@ npx mcporter list xiaohongshu-mcp
   - `is_ai_generated`: 是否声明内容含AI合成（可选），`true` 为勾选「笔记含AI合成内容」，不填或 `false` 保持页面默认
   - `visibility`: 可见范围（可选），支持 `公开可见`（默认）、`仅自己可见`、`仅互关好友可见`
   - `products`: 商品关键词列表（可选），用于绑定带货商品。填写商品名称或商品ID，系统会自动搜索并选择第一个匹配结果。需账号已开通商品功能。示例: [面膜, 防晒霜SPF50]
+- `edit_note_title` - 修改本人已发布笔记的标题。先用 `get_my_profile` 核对笔记 ID 和完整原标题。
+  - 必填 `note_id`、`expected_title`（原标题）、`new_title`（新标题，最多 20 字）。先传 `preview: true` 可核对编辑页而不写入。省略或设为 `false` 才会尝试提交。
+  - 仅处理创作者中心笔记管理当前列表中可编辑的笔记。标题已是目标值时返回 `unchanged`，原标题不符时停止。提交后回读确认才返回 `updated`，返回 `unconfirmed` 时请稍后核对原笔记，勿重复提交。
 - `list_feeds` - 获取小红书首页推荐列表（无参数）
 - `search_feeds` - 搜索小红书内容（必需：keyword）
   - `filters`: 筛选选项（可选）

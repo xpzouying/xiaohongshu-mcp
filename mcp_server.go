@@ -139,6 +139,14 @@ type ReplyNotificationArgs struct {
 	Content   string `json:"content" jsonschema:"回复内容"`
 }
 
+// EditNoteTitleArgs 修改本人已发布笔记的标题。
+type EditNoteTitleArgs struct {
+	NoteID        string `json:"note_id" jsonschema:"本人笔记 ID，可从 get_my_profile 的笔记列表获取"`
+	ExpectedTitle string `json:"expected_title" jsonschema:"已核对的完整原标题，与当前标题不一致时停止"`
+	NewTitle      string `json:"new_title" jsonschema:"替换后的单行标题，不超过 20 字"`
+	Preview       bool   `json:"preview,omitempty" jsonschema:"true 只核对编辑页，不填写或提交。默认 false"`
+}
+
 // InitMCPServer 初始化 MCP Server
 func InitMCPServer(appServer *AppServer) *mcp.Server {
 	// 创建 MCP Server
@@ -608,7 +616,18 @@ func registerTools(server *mcp.Server, appServer *AppServer) {
 		}),
 	)
 
-	logrus.Infof("Registered %d MCP tools", 20)
+	// 工具 21: 修改本人笔记标题
+	mcp.AddTool(server,
+		&mcp.Tool{
+			Name:        "edit_note_title",
+			Description: "只修改本人已发布笔记的标题，不新建笔记。先核对 ID 和原标题，建议先设 preview=true。返回 unconfirmed 时请稍后回读原笔记，不要重试提交。",
+			Annotations: &mcp.ToolAnnotations{Title: "Edit Note Title", DestructiveHint: boolPtr(true)},
+		},
+		withPanicRecovery("edit_note_title", func(ctx context.Context, req *mcp.CallToolRequest, args EditNoteTitleArgs) (*mcp.CallToolResult, any, error) {
+			return convertToMCPResult(appServer.handleEditNoteTitle(ctx, args)), nil, nil
+		}),
+	)
+	logrus.Infof("Registered %d MCP tools", 21)
 }
 
 // convertToMCPResult 将自定义的 MCPToolResult 转换为官方 SDK 的格式
