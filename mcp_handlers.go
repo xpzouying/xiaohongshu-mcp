@@ -159,6 +159,7 @@ func (s *AppServer) handlePublishContent(ctx context.Context, args map[string]in
 	}
 
 	scheduleAt, _ := args["schedule_at"].(string)
+	collection, _ := args["collection"].(string)
 	visibility := parseVisibility(args)
 
 	isOriginal, _ := args["is_original"].(bool)
@@ -175,6 +176,7 @@ func (s *AppServer) handlePublishContent(ctx context.Context, args map[string]in
 		ScheduleAt:    scheduleAt,
 		IsOriginal:    isOriginal,
 		IsAIGenerated: isAIGenerated,
+		Collection:    collection,
 		Visibility:    visibility,
 		Products:      products,
 	}
@@ -234,6 +236,7 @@ func (s *AppServer) handlePublishVideo(ctx context.Context, args map[string]inte
 	}
 
 	scheduleAt, _ := args["schedule_at"].(string)
+	collection, _ := args["collection"].(string)
 	visibility := parseVisibility(args)
 	isOriginal, _ := args["is_original"].(bool)
 	isAIGenerated, _ := args["is_ai_generated"].(bool)
@@ -248,6 +251,7 @@ func (s *AppServer) handlePublishVideo(ctx context.Context, args map[string]inte
 		ScheduleAt:    scheduleAt,
 		IsOriginal:    isOriginal,
 		IsAIGenerated: isAIGenerated,
+		Collection:    collection,
 		Visibility:    visibility,
 		Products:      products,
 	}
@@ -830,6 +834,16 @@ func (s *AppServer) handleGetCreatorStats(ctx context.Context, days int) *MCPToo
 	}
 
 	return marshalMCPResult(result, "获取创作者数据")
+}
+
+func (s *AppServer) handleAddNoteToCollection(ctx context.Context, args AddNoteToCollectionArgs) *MCPToolResult {
+	result, err := s.xiaohongshuService.AddNoteToCollection(ctx, xiaohongshu.CollectionEdit{
+		NoteID: args.NoteID, ExpectedTitle: args.ExpectedTitle, Collection: args.Collection, Preview: args.Preview,
+	})
+	if err != nil {
+		return &MCPToolResult{IsError: true, Content: []MCPContent{{Type: "text", Text: "加入合集失败: " + err.Error()}}}
+	}
+	return marshalMCPResult(result, "核对笔记合集")
 }
 
 // handleGetNoteStats 获取单篇笔记数据详情

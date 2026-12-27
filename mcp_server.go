@@ -16,6 +16,14 @@ func boolPtr(b bool) *bool { return &b }
 
 // MCP 工具参数结构体定义
 
+// AddNoteToCollectionArgs 操作本人已发布的笔记，预览时可以省略合集名。
+type AddNoteToCollectionArgs struct {
+	NoteID        string `json:"note_id" jsonschema:"本人已发布笔记的 24 位 ID"`
+	ExpectedTitle string `json:"expected_title" jsonschema:"笔记当前完整标题，必须与编辑页一致"`
+	Collection    string `json:"collection,omitempty" jsonschema:"已有作者合集的完整名称，提交时必填"`
+	Preview       bool   `json:"preview,omitempty" jsonschema:"为 true 时只读取当前合集和可选名称，不提交"`
+}
+
 // PublishContentArgs 发布内容的参数
 type PublishContentArgs struct {
 	Title         string   `json:"title" jsonschema:"内容标题（小红书限制：最多20个中文字或英文单词）"`
@@ -26,6 +34,7 @@ type PublishContentArgs struct {
 	ScheduleAt    string   `json:"schedule_at,omitempty" jsonschema:"定时发布时间（可选），ISO8601格式如 2024-01-20T10:30:00+08:00，支持1小时至14天内。不填则立即发布"`
 	IsOriginal    bool     `json:"is_original,omitempty" jsonschema:"是否声明原创（可选），true为声明原创，false或不填则不声明"`
 	IsAIGenerated bool     `json:"is_ai_generated,omitempty" jsonschema:"是否声明内容含AI合成（可选），true为勾选「笔记含AI合成内容」，false或不填则不声明"`
+	Collection    string   `json:"collection,omitempty" jsonschema:"要加入的已有作者合集完整名称，可选。找不到唯一匹配或无法确认选择时停止发布，不创建合集"`
 	Visibility    string   `json:"visibility,omitempty" jsonschema:"可见范围（可选），支持: 公开可见(默认)、仅自己可见、仅互关好友可见。不填则默认公开可见"`
 	Products      []string `json:"products,omitempty" jsonschema:"商品关键词列表（可选），用于绑定带货商品。填写商品名称或商品ID，系统会自动搜索并选择第一个匹配结果。需账号已开通商品功能。示例: [面膜, 防晒霜SPF50]"`
 }
@@ -39,6 +48,7 @@ type PublishVideoArgs struct {
 	ScheduleAt    string   `json:"schedule_at,omitempty" jsonschema:"定时发布时间（可选），ISO8601格式如 2024-01-20T10:30:00+08:00，支持1小时至14天内。不填则立即发布"`
 	IsOriginal    bool     `json:"is_original,omitempty" jsonschema:"是否声明原创（可选），true为声明原创，false或不填则不声明"`
 	IsAIGenerated bool     `json:"is_ai_generated,omitempty" jsonschema:"是否声明内容含AI合成（可选），true为勾选「笔记含AI合成内容」，false或不填则不声明"`
+	Collection    string   `json:"collection,omitempty" jsonschema:"要加入的已有作者合集完整名称，可选。找不到唯一匹配或无法确认选择时停止发布，不创建合集"`
 	Visibility    string   `json:"visibility,omitempty" jsonschema:"可见范围（可选），支持: 公开可见(默认)、仅自己可见、仅互关好友可见。不填则默认公开可见"`
 	Products      []string `json:"products,omitempty" jsonschema:"商品关键词列表（可选），用于绑定带货商品。填写商品名称或商品ID，系统会自动搜索并选择第一个匹配结果。需账号已开通商品功能。示例: [面膜, 防晒霜SPF50]"`
 }
@@ -270,6 +280,7 @@ func registerTools(server *mcp.Server, appServer *AppServer) {
 				"schedule_at":     args.ScheduleAt,
 				"is_original":     args.IsOriginal,
 				"is_ai_generated": args.IsAIGenerated,
+				"collection":      args.Collection,
 				"visibility":      args.Visibility,
 				"products":        convertStringsToInterfaces(args.Products),
 			}
@@ -446,6 +457,7 @@ func registerTools(server *mcp.Server, appServer *AppServer) {
 				"schedule_at":     args.ScheduleAt,
 				"is_original":     args.IsOriginal,
 				"is_ai_generated": args.IsAIGenerated,
+				"collection":      args.Collection,
 				"visibility":      args.Visibility,
 				"products":        convertStringsToInterfaces(args.Products),
 			}
@@ -608,7 +620,18 @@ func registerTools(server *mcp.Server, appServer *AppServer) {
 		}),
 	)
 
-	logrus.Infof("Registered %d MCP tools", 20)
+	mcp.AddTool(server,
+		&mcp.Tool{
+			Name:        "add_note_to_collection",
+			Description: "将本人已发布的笔记加入已有作者合集。建议先 preview 核对标题和可选合集。不新建、不换合集、不重新发笔记。结果为 unconfirmed 时只预览核对，勿重复提交。",
+			Annotations: &mcp.ToolAnnotations{Title: "Add Note to Collection", DestructiveHint: boolPtr(true)},
+		},
+		withPanicRecovery("add_note_to_collection", func(ctx context.Context, req *mcp.CallToolRequest, args AddNoteToCollectionArgs) (*mcp.CallToolResult, any, error) {
+			return convertToMCPResult(appServer.handleAddNoteToCollection(ctx, args)), nil, nil
+		}),
+	)
+
+	logrus.Infof("Registered %d MCP tools", 21)
 }
 
 // convertToMCPResult 将自定义的 MCPToolResult 转换为官方 SDK 的格式

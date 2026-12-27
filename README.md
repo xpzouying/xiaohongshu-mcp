@@ -855,6 +855,7 @@ npx mcporter list xiaohongshu-mcp
 - `get_login_qrcode` - 获取登录二维码，返回 Base64 图片和超时时间（无参数）
 - `delete_cookies` - 删除 cookies 文件，重置登录状态，删除后需要重新登录（无参数）
 - `publish_content` - 发布图文内容到小红书（必需：title, content, images）
+  - `collection`（可选）填写已有作者合集全名，例如 `"旅行日记"`。省略时沿用原流程。入口不可用、没有唯一同名项或提交前无法确认选择时停止发布，不自动创建合集。
   - `images`: 图片路径列表（至少1张），支持 HTTP 链接或本地绝对路径，推荐使用本地路径
   - `tags`: 话题标签列表（可选），如 `["美食", "旅行", "生活"]`
   - `at_users`: 需要 @ 的用户列表（可选），插入在正文之后、话题之前，如 `["小明", "小红|0123456789abcdef01234567", "0123456789abcdef01234567"]`。支持 `昵称`、`昵称|user_id`、`user_id` 三种写法（纯 id 会当查询词搜索，取第一个候选并校验 userId）。昵称要与联想列表完全一致，找不到时退化成纯文本 `@昵称`
@@ -864,12 +865,17 @@ npx mcporter list xiaohongshu-mcp
   - `visibility`: 可见范围（可选），支持 `公开可见`（默认）、`仅自己可见`、`仅互关好友可见`
   - `products`: 商品关键词列表（可选），用于绑定带货商品。填写商品名称或商品ID，系统会自动搜索并选择第一个匹配结果。需账号已开通商品功能。示例: [面膜, 防晒霜SPF50]
 - `publish_with_video` - 发布视频内容到小红书（必需：title, content, video）
+  - `collection`（可选）填写已有作者合集全名，例如 `"旅行日记"`。省略时沿用原流程。入口不可用、没有唯一同名项或提交前无法确认选择时停止发布，不自动创建合集。
   - `video`: 本地视频文件绝对路径（仅支持单个视频文件）
   - `tags`: 话题标签列表（可选），如 `["美食", "旅行", "生活"]`
   - `schedule_at`: 定时发布时间（可选），ISO8601 格式，支持 1 小时至 14 天内
   - `is_ai_generated`: 是否声明内容含AI合成（可选），`true` 为勾选「笔记含AI合成内容」，不填或 `false` 保持页面默认
   - `visibility`: 可见范围（可选），支持 `公开可见`（默认）、`仅自己可见`、`仅互关好友可见`
   - `products`: 商品关键词列表（可选），用于绑定带货商品。填写商品名称或商品ID，系统会自动搜索并选择第一个匹配结果。需账号已开通商品功能。示例: [面膜, 防晒霜SPF50]
+- `add_note_to_collection` - 将本人已发布的笔记加入已有作者合集，保留原笔记链接。仅支持笔记管理当前列表中可编辑且提供合集入口的笔记。
+  - 先传 `note_id`、当前完整标题 `expected_title` 和 `preview: true`，核对 `current_collection`。未归类时可查看 `available_collections`。
+  - 确认后传相同的 ID、标题和 `collection` 全名，设 `preview: false`。不替换其他合集。标题不符或正文在选择期间变化时不提交。
+  - `updated` 表示已从原笔记回读确认，`unchanged` 表示已经在该合集。收到 `unconfirmed` 时请稍后只用预览核对，避免重复提交。
 - `list_feeds` - 获取小红书首页推荐列表（无参数）
 - `search_feeds` - 搜索小红书内容（必需：keyword）
   - `filters`: 筛选选项（可选）
