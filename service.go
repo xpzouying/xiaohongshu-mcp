@@ -38,6 +38,7 @@ type PublishRequest struct {
 	ScheduleAt    string   `json:"schedule_at,omitempty"`     // 定时发布时间，ISO8601格式，为空则立即发布
 	IsOriginal    bool     `json:"is_original,omitempty"`     // 是否声明原创
 	IsAIGenerated bool     `json:"is_ai_generated,omitempty"` // 是否声明内容含AI合成
+	Collection    string   `json:"collection,omitempty"`      // 已有作者合集全名
 	Visibility    string   `json:"visibility,omitempty"`      // 可见范围: "公开可见"(默认), "仅自己可见", "仅互关好友可见"
 	Products      []string `json:"products,omitempty"`        // 商品关键词列表，用于绑定带货商品
 }
@@ -74,6 +75,7 @@ type PublishVideoRequest struct {
 	ScheduleAt    string   `json:"schedule_at,omitempty"`     // 定时发布时间，ISO8601格式，为空则立即发布
 	IsOriginal    bool     `json:"is_original,omitempty"`     // 是否声明原创
 	IsAIGenerated bool     `json:"is_ai_generated,omitempty"` // 是否声明内容含AI合成
+	Collection    string   `json:"collection,omitempty"`      // 已有作者合集全名
 	Visibility    string   `json:"visibility,omitempty"`      // 可见范围: "公开可见"(默认), "仅自己可见", "仅互关好友可见"
 	Products      []string `json:"products,omitempty"`        // 商品关键词列表，用于绑定带货商品
 }
@@ -251,6 +253,7 @@ func (s *XiaohongshuService) PublishContent(ctx context.Context, req *PublishReq
 		ScheduleTime:  scheduleTime,
 		IsOriginal:    req.IsOriginal,
 		IsAIGenerated: req.IsAIGenerated,
+		Collection:    req.Collection,
 		Visibility:    req.Visibility,
 		Products:      req.Products,
 	}
@@ -340,6 +343,7 @@ func (s *XiaohongshuService) PublishVideo(ctx context.Context, req *PublishVideo
 		ScheduleTime:  scheduleTime,
 		IsOriginal:    req.IsOriginal,
 		IsAIGenerated: req.IsAIGenerated,
+		Collection:    req.Collection,
 		Visibility:    req.Visibility,
 		Products:      req.Products,
 	}
@@ -359,7 +363,7 @@ func (s *XiaohongshuService) PublishVideo(ctx context.Context, req *PublishVideo
 
 // publishVideo 执行视频发布
 func (s *XiaohongshuService) publishVideo(ctx context.Context, content xiaohongshu.PublishVideoContent) error {
-	b := newBrowser()
+	b := newBrowser(browser.WithMediaEditor(content.Collection != ""))
 	defer b.Close()
 
 	page := b.NewPage()
@@ -600,6 +604,15 @@ func (s *XiaohongshuService) GetCreatorStats(ctx context.Context, days int) (*xi
 	return xiaohongshu.NewCreatorStatsAction(page).Overview(ctx, days)
 }
 
+func (s *XiaohongshuService) AddNoteToCollection(ctx context.Context, edit xiaohongshu.CollectionEdit) (*xiaohongshu.CollectionEditResult, error) {
+	if err := edit.Validate(); err != nil {
+		return nil, err
+	}
+	b := newBrowser(browser.WithMediaEditor(true))
+	defer b.Close()
+	return edit.Apply(ctx, b.NewPage())
+}
+
 // GetNoteStats 获取单篇笔记的数据详情
 func (s *XiaohongshuService) GetNoteStats(ctx context.Context, noteID string) (*xiaohongshu.NoteStats, error) {
 	b := newBrowser()
@@ -632,11 +645,12 @@ func (s *XiaohongshuService) ReplyNotification(ctx context.Context, commentID, c
 
 // 不要再 defer page.Close()：rod 的 Page.Close 用不带超时的 ctx 等 TargetDestroyed，
 // 页面卡住时会永远等下去，b.Close() 就轮不到执行（#932）。
-func newBrowser() *headless_browser.Browser {
-	return browser.NewBrowser(configs.IsHeadless(),
+func newBrowser(extra ...browser.Option) *headless_browser.Browser {
+	opts := []browser.Option{
 		browser.WithFingerprintSeed(configs.FingerprintSeed()),
 		browser.WithProxy(configs.Proxy()),
-	)
+	}
+	return browser.NewBrowser(configs.IsHeadless(), append(opts, extra...)...)
 }
 
 func saveCookies(page *rod.Page) error {

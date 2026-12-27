@@ -855,6 +855,7 @@ After successful connection, you can use the following MCP tools:
 - `get_login_qrcode` - Get login QR code, returns Base64 image and timeout (no parameters)
 - `delete_cookies` - Delete cookies file, reset login status, requires re-login after deletion (no parameters)
 - `publish_content` - Publish image-text content to RedNote (required: title, content, images)
+  - `collection` (optional) takes the full name of an existing creator collection, e.g. `"Travel diary"`. Omit it to keep the usual publishing flow. Publishing stops if the picker is unavailable, the match is missing or ambiguous, or the selection cannot be confirmed. The tool never creates a collection.
   - `images`: Image path list (minimum 1), supports HTTP links or local absolute paths, local paths recommended
   - `tags`: Topic tags list (optional), e.g. `["food", "travel", "lifestyle"]`
   - `schedule_at`: Scheduled publish time (optional), ISO8601 format, supports 1 hour to 14 days ahead
@@ -863,12 +864,17 @@ After successful connection, you can use the following MCP tools:
   - `visibility`: Visibility scope (optional), supports `公开可见` / public (default), `仅自己可见` / self-only, `仅互关好友可见` / mutual-followers-only
   - `products`: Product keyword list (optional), used to attach products for social commerce. Provide a product name or product ID; the system searches automatically and picks the first match. Requires the product feature to be enabled on your account. Example: [面膜, 防晒霜SPF50]
 - `publish_with_video` - Publish video content to RedNote (required: title, content, video)
+  - `collection` (optional) takes the full name of an existing creator collection, e.g. `"Travel diary"`. Omit it to keep the usual publishing flow. Publishing stops if the picker is unavailable, the match is missing or ambiguous, or the selection cannot be confirmed. The tool never creates a collection.
   - `video`: Local video file absolute path (single file only)
   - `tags`: Topic tags list (optional), e.g. `["food", "travel", "lifestyle"]`
   - `schedule_at`: Scheduled publish time (optional), ISO8601 format, supports 1 hour to 14 days ahead
   - `is_ai_generated`: Declare AI-generated content (optional), `true` selects "笔记含AI合成内容", omitted or `false` leaves the page default unchanged
   - `visibility`: Visibility scope (optional), supports `公开可见` / public (default), `仅自己可见` / self-only, `仅互关好友可见` / mutual-followers-only
   - `products`: Product keyword list (optional), used to attach products for social commerce. Provide a product name or product ID; the system searches automatically and picks the first match. Requires the product feature to be enabled on your account. Example: [面膜, 防晒霜SPF50]
+- `add_note_to_collection` - Add one of your published notes to an existing creator collection while keeping its original link. The note must appear in the current creator management list and have an editable collection picker.
+  - Pass `note_id`, the complete current title in `expected_title`, and `preview: true` to read `current_collection`. Unassigned notes also list `available_collections`.
+  - To save, pass the same ID and title with the exact `collection` name and `preview: false`. The tool stops if another collection is set, the title differs, or the body changes during selection.
+  - `updated` means a fresh read of the original note confirmed membership. `unchanged` means it was already there. If you receive `unconfirmed`, use preview later to check without resubmitting.
 - `list_feeds` - Get RedNote homepage recommendation list (no parameters)
 - `search_feeds` - Search RedNote content (required: keyword)
   - `filters`: Filter options (optional). Values must be passed exactly as the Chinese strings below — they match the labels on the RedNote filter panel.

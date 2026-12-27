@@ -142,3 +142,47 @@ func TestPublishAIDeclarationSchema(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(`{"title":"t","content":"c","video":"/tmp/a.mp4","is_ai_generated":true}`), &vidReq))
 	require.True(t, vidReq.IsAIGenerated)
 }
+
+func TestCollectionToolSchemas(t *testing.T) {
+	ctx := context.Background()
+	server := InitMCPServer(&AppServer{})
+	clientTransport, serverTransport := mcp.NewInMemoryTransports()
+	ss, err := server.Connect(ctx, serverTransport, nil)
+	require.NoError(t, err)
+	defer ss.Close()
+	client := mcp.NewClient(&mcp.Implementation{Name: "collection-test", Version: "1.0.0"}, nil)
+	session, err := client.Connect(ctx, clientTransport, nil)
+	require.NoError(t, err)
+	defer session.Close()
+	list, err := session.ListTools(ctx, nil)
+	require.NoError(t, err)
+	schemas := map[string]*jsonschema.Resolved{}
+	for _, tool := range list.Tools {
+		switch tool.Name {
+		case "publish_content", "publish_with_video", "add_note_to_collection":
+			var schema jsonschema.Schema
+			raw, err := json.Marshal(tool.InputSchema)
+			require.NoError(t, err)
+			require.NoError(t, json.Unmarshal(raw, &schema))
+			require.Contains(t, schema.Properties, "collection")
+			schemas[tool.Name], err = schema.Resolve(nil)
+			require.NoError(t, err)
+		}
+	}
+	require.Len(t, schemas, 3)
+	for tool, input := range map[string]map[string]any{
+		"publish_content":        {"title": "t", "content": "c", "images": []any{"/tmp/a.jpg"}},
+		"publish_with_video":     {"title": "t", "content": "c", "video": "/tmp/a.mp4"},
+		"add_note_to_collection": {"note_id": "0123456789abcdef01234567", "expected_title": "标题", "preview": true},
+	} {
+		require.NoError(t, schemas[tool].Validate(input))
+		input["collection"] = "旅行"
+		require.NoError(t, schemas[tool].Validate(input))
+		input["collection"] = 42
+		require.Error(t, schemas[tool].Validate(input))
+	}
+	result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "add_note_to_collection", Arguments: map[string]any{"note_id": "0123456789abcdef01234567", "expected_title": "标题"}})
+	require.NoError(t, err)
+	require.True(t, result.IsError)
+	require.Contains(t, result.Content[0].(*mcp.TextContent).Text, "合集")
+}
