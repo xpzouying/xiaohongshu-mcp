@@ -869,6 +869,10 @@ After successful connection, you can use the following MCP tools:
   - `is_ai_generated`: Declare AI-generated content (optional), `true` selects "笔记含AI合成内容", omitted or `false` leaves the page default unchanged
   - `visibility`: Visibility scope (optional), supports `公开可见` / public (default), `仅自己可见` / self-only, `仅互关好友可见` / mutual-followers-only
   - `products`: Product keyword list (optional), used to attach products for social commerce. Provide a product name or product ID; the system searches automatically and picks the first match. Requires the product feature to be enabled on your account. Example: [面膜, 防晒霜SPF50]
+- `create_collection` - Create an author collection from the editor of your own published note
+  - Supply an ungrouped note's `note_id`, its exact `expected_title`, and a collection `name` of up to 20 UTF-16 code units. The editor must offer collection creation.
+  - Preview is the default. After checking a `preview` result, send the same arguments with `confirm: true` to create. An existing name returns `exists` without a write.
+  - The tool uses only the collection dialog and never presses Publish. A fresh editor must show the collection for the result to be `created`. Check `note_in_collection` separately for membership. If the status is `unconfirmed`, preview again without submitting.
 - `list_feeds` - Get RedNote homepage recommendation list (no parameters)
 - `search_feeds` - Search RedNote content (required: keyword)
   - `filters`: Filter options (optional). Values must be passed exactly as the Chinese strings below — they match the labels on the RedNote filter panel.

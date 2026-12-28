@@ -691,3 +691,16 @@ func (s *XiaohongshuService) GetMyProfile(ctx context.Context, tab string) (*Use
 
 	return response, nil
 }
+
+func (s *XiaohongshuService) CreateCollection(ctx context.Context, req xiaohongshu.CollectionRequest) (*xiaohongshu.CollectionResult, error) {
+	if err := req.Validate(); err != nil {
+		return nil, err
+	}
+	var result *xiaohongshu.CollectionResult
+	err := withBrowserPage(func(page *rod.Page) error {
+		var err error
+		result, err = req.Apply(ctx, page)
+		return err
+	})
+	return result, err
+}
