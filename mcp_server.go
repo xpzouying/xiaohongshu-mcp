@@ -16,6 +16,14 @@ func boolPtr(b bool) *bool { return &b }
 
 // MCP 工具参数结构体定义
 
+// CreateCollectionArgs 使用本人一篇可编辑的笔记打开合集选择器。
+type CreateCollectionArgs struct {
+	Name          string `json:"name" jsonschema:"新建作者合集的完整名称"`
+	NoteID        string `json:"note_id" jsonschema:"提供合集入口的本人已发布笔记 ID，不会保存该笔记"`
+	ExpectedTitle string `json:"expected_title" jsonschema:"该笔记的当前完整标题"`
+	Confirm       bool   `json:"confirm,omitempty" jsonschema:"默认只预览。只有明确传 true 才会创建"`
+}
+
 // PublishContentArgs 发布内容的参数
 type PublishContentArgs struct {
 	Title         string   `json:"title" jsonschema:"内容标题（小红书限制：最多20个中文字或英文单词）"`
@@ -608,7 +616,18 @@ func registerTools(server *mcp.Server, appServer *AppServer) {
 		}),
 	)
 
-	logrus.Infof("Registered %d MCP tools", 20)
+	mcp.AddTool(server,
+		&mcp.Tool{
+			Name:        "create_collection",
+			Description: "在创作中心新建作者合集。默认只预览，明确传入 confirm=true 才会创建。同名已有时不重复创建。返回 unconfirmed 时只做预览核对。不会提交原笔记。",
+			Annotations: &mcp.ToolAnnotations{Title: "Create Author Collection", DestructiveHint: boolPtr(false)},
+		},
+		withPanicRecovery("create_collection", func(ctx context.Context, req *mcp.CallToolRequest, args CreateCollectionArgs) (*mcp.CallToolResult, any, error) {
+			return convertToMCPResult(appServer.handleCreateCollection(ctx, args)), nil, nil
+		}),
+	)
+
+	logrus.Infof("Registered %d MCP tools", 21)
 }
 
 // convertToMCPResult 将自定义的 MCPToolResult 转换为官方 SDK 的格式

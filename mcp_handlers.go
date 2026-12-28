@@ -879,3 +879,13 @@ func (s *AppServer) handleLikeNotification(ctx context.Context, commentID string
 
 	return marshalMCPResult(result, "点赞")
 }
+
+func (s *AppServer) handleCreateCollection(ctx context.Context, args CreateCollectionArgs) *MCPToolResult {
+	result, err := s.xiaohongshuService.CreateCollection(ctx, xiaohongshu.CollectionRequest{
+		Name: args.Name, NoteID: args.NoteID, ExpectedTitle: args.ExpectedTitle, Confirm: args.Confirm,
+	})
+	if err != nil {
+		return &MCPToolResult{Content: []MCPContent{{Type: "text", Text: "创建合集失败: " + err.Error()}}, IsError: true}
+	}
+	return marshalMCPResult(result, "创建合集")
+}

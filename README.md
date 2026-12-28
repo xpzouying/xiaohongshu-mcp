@@ -870,6 +870,10 @@ npx mcporter list xiaohongshu-mcp
   - `is_ai_generated`: 是否声明内容含AI合成（可选），`true` 为勾选「笔记含AI合成内容」，不填或 `false` 保持页面默认
   - `visibility`: 可见范围（可选），支持 `公开可见`（默认）、`仅自己可见`、`仅互关好友可见`
   - `products`: 商品关键词列表（可选），用于绑定带货商品。填写商品名称或商品ID，系统会自动搜索并选择第一个匹配结果。需账号已开通商品功能。示例: [面膜, 防晒霜SPF50]
+- `create_collection` - 从本人已发布笔记的编辑页新建作者合集
+  - 提供未归类笔记的 `note_id`、当前完整标题 `expected_title` 和合集名 `name`（最多 20 个 UTF-16 码元）。仅在创作中心显示创建入口时可用。
+  - 默认只预览。返回 `preview` 后，核对名称再用相同参数加 `confirm: true` 创建。已有同名合集返回 `exists`，不会再次创建。
+  - 工具仅操作“创建并加入”弹窗，不点击笔记的发布按钮。返回 `created` 表示新页面回读到合集。`note_in_collection` 单独表示入口笔记是否已在该合集内。返回 `unconfirmed` 时只做预览核实，切勿直接重试。
 - `list_feeds` - 获取小红书首页推荐列表（无参数）
 - `search_feeds` - 搜索小红书内容（必需：keyword）
   - `filters`: 筛选选项（可选）
