@@ -316,6 +316,46 @@ func (r rawNotification) visible() bool {
 	return true
 }
 
+// visibleIndex 返回 list[0..i-1] 里可见条目的数量，即第 i 个条目在「只算可见条目」时的下标。
+// DOM 只渲染可见条目，用原始下标去索引渲染条目会把不可见条目也计入导致错位。
+func visibleIndex(list []rawNotification, i int) int {
+	idx := 0
+	for j := 0; j < i && j < len(list); j++ {
+		if list[j].visible() {
+			idx++
+		}
+	}
+	return idx
+}
+
+// listFingerprint 生成消息列表的指纹（长度 + 首尾 ID），用于检测列表是否随滚动更新。
+func listFingerprint(list []rawNotification) string {
+	if len(list) == 0 {
+		return "0"
+	}
+	return fmt.Sprintf("%d:%s:%s", len(list), list[0].ID, list[len(list)-1].ID)
+}
+
+// renderedItemMatches 核对一个已渲染的通知条目确实是目标评论的条目，
+// 防止数据下标与渲染顺序不一致时错点别人的条目。昵称或评论内容命中其一即认为匹配。
+func renderedItemMatches(item *rod.Element, target *rawNotification) bool {
+	text, err := item.Text()
+	if err != nil {
+		return false
+	}
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return false
+	}
+	if nickname := strings.TrimSpace(target.from().Nickname); nickname != "" && strings.Contains(text, nickname) {
+		return true
+	}
+	if content := strings.TrimSpace(target.Comment.Content); content != "" && strings.Contains(text, content) {
+		return true
+	}
+	return false
+}
+
 // convertNotifications 过滤掉不可见条目并转成对外结构，返回条目和被过滤的数量。
 func convertNotifications(raw []rawNotification, limit int) ([]NotificationItem, int) {
 	items := make([]NotificationItem, 0, len(raw))

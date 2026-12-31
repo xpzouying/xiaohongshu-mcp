@@ -59,10 +59,16 @@ func (n *NotificationAction) Like(ctx context.Context, commentID string, unlike 
 	if index >= len(items) {
 		return nil, fmt.Errorf("通知条目渲染数(%d)少于目标位置(%d)，页面可能未加载完", len(items), index)
 	}
+	item := items[index]
+
+	// 下标可能因渲染顺序与数据不一致而错位，点赞前核对条目内容，防止错赞别人的条目。
+	if !renderedItemMatches(item, target) {
+		return nil, fmt.Errorf("通知条目与目标评论内容不匹配（渲染与数据顺序不一致），已中止")
+	}
 
 	humanize.Delay(ctx, humanize.Reading)
 
-	btn, err := items[index].Element(`.action-like .like-wrapper`)
+	btn, err := item.Element(`.action-like .like-wrapper`)
 	if err != nil {
 		return nil, fmt.Errorf("该通知没有点赞入口（评论可能已删除或不可点赞）: %w", err)
 	}

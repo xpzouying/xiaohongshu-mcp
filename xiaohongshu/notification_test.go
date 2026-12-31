@@ -198,3 +198,44 @@ func TestRawNotification_From(t *testing.T) {
 	assert.Equal(t, "u9", payload.MessageList[0].from().UserID)
 	assert.Equal(t, "丁", payload.MessageList[1].from().Nickname)
 }
+
+// visibleIndex 只数可见条目：不可见条目不占渲染名额，目标下标必须跳过它们，
+// 否则 DOM 条目会错位（DOM 只渲染可见条目）。
+func TestVisibleIndex_SkipsInvisible(t *testing.T) {
+	list := []rawNotification{
+		comment("c1", "甲", "x", statusNormal), // 可见 -> 下标 0
+		comment("c2", "乙", "x", "NOT_NORMAL"), // 不可见
+		comment("c3", "丙", "x", "NOT_NORMAL"), // 不可见
+		comment("c4", "丁", "x", statusNormal), // 可见 -> 下标 1
+		comment("c5", "戊", "x", statusNormal), // 可见 -> 下标 2
+	}
+
+	assert.Equal(t, 0, visibleIndex(list, 0))
+	assert.Equal(t, 1, visibleIndex(list, 3), "c2/c3 不可见，c4 的可见下标是 1")
+	assert.Equal(t, 2, visibleIndex(list, 4))
+	assert.Equal(t, 3, visibleIndex(list, 5), "越界时按整表可见数兜底")
+	assert.Equal(t, 0, visibleIndex(nil, 0))
+}
+
+// 列表指纹要能区分「列表没更新」和「列表在增长」两种情况。
+func TestListFingerprint(t *testing.T) {
+	assert.Equal(t, "0", listFingerprint(nil))
+
+	list := []rawNotification{
+		comment("c1", "甲", "x", statusNormal),
+		comment("c2", "乙", "x", statusNormal),
+	}
+	fp1 := listFingerprint(list)
+	assert.Equal(t, "2:n-c1:n-c2", fp1)
+
+	// 长度与首尾都相同 => 指纹相同（停滞）
+	list2 := []rawNotification{
+		comment("c1", "甲", "x", statusNormal),
+		comment("c2", "乙", "x", statusNormal),
+	}
+	assert.Equal(t, fp1, listFingerprint(list2))
+
+	// 追加一条 => 指纹变化（有进展）
+	list = append(list, comment("c3", "丙", "x", statusNormal))
+	assert.NotEqual(t, fp1, listFingerprint(list))
+}

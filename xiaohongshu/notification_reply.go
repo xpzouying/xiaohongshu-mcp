@@ -47,6 +47,11 @@ func (n *NotificationAction) Reply(ctx context.Context, commentID, content strin
 	}
 	item := items[index]
 
+	// 下标可能因渲染顺序与数据不一致而错位，点击前核对条目内容，防止回复错对象。
+	if !renderedItemMatches(item, target) {
+		return nil, fmt.Errorf("通知条目与目标评论内容不匹配（渲染与数据顺序不一致），已中止")
+	}
+
 	humanize.Delay(ctx, humanize.Reading)
 
 	replyBtn, err := item.Element(`.action-reply`)
@@ -100,8 +105,18 @@ func (n *NotificationAction) Reply(ctx context.Context, commentID, content strin
 }
 
 // locate 找到目标评论在当前分区里的位置，必要时滚动加载。
+//
+// 返回的 index 是「可见条目」中的下标，可直接用于索引已渲染的通知条目
+// （DOM 只渲染可见条目）。
 func (n *NotificationAction) locate(ctx context.Context, page *rod.Page, commentID string) (*rawNotification, int, error) {
 	const maxRounds = 20
+	// 连续滚动后列表指纹不变，说明页面状态没有随滚动更新（线上出现过导航后
+	// 拿到旧快照的间歇性故障），此时刷新页面重新加载，而不是空转到底。
+	const reloadAfterStagnantRounds = 4
+
+	stagnantRounds := 0
+	lastFingerprint := ""
+	reloaded := false
 
 	for range maxRounds {
 		payload, err := n.readTab(page, TabMentions)
@@ -116,11 +131,34 @@ func (n *NotificationAction) locate(ctx context.Context, page *rod.Page, comment
 			if !r.visible() {
 				return nil, 0, fmt.Errorf("该评论已删除或不可见，不能回复: %s", commentID)
 			}
-			return &r, i, nil
+			return &r, visibleIndex(payload.MessageList, i), nil
 		}
 
+		// 列表已到底且没有目标评论：先刷新一次再确认，排除拿到旧快照的情况。
 		if !payload.HasMore {
+			if !reloaded {
+				if err := n.reloadNotificationPage(ctx, page, commentID, &reloaded); err != nil {
+					return nil, 0, err
+				}
+				continue
+			}
 			return nil, 0, fmt.Errorf("未找到评论 %s，它可能不在「评论和@」里或已被清理", commentID)
+		}
+
+		// 停滞检测：连续多轮滚动列表纹丝不动，刷新一次重新加载。
+		fp := listFingerprint(payload.MessageList)
+		if fp == lastFingerprint {
+			stagnantRounds++
+		} else {
+			stagnantRounds = 0
+		}
+		lastFingerprint = fp
+
+		if stagnantRounds >= reloadAfterStagnantRounds && !reloaded {
+			if err := n.reloadNotificationPage(ctx, page, commentID, &reloaded); err != nil {
+				return nil, 0, err
+			}
+			continue
 		}
 
 		if err := page.Mouse.Scroll(0, 800, 5); err != nil {
@@ -133,6 +171,17 @@ func (n *NotificationAction) locate(ctx context.Context, page *rod.Page, comment
 		}
 	}
 	return nil, 0, fmt.Errorf("翻找 %d 轮仍未定位到评论 %s", maxRounds, commentID)
+}
+
+// reloadNotificationPage 刷新通知页重新加载状态，每条评论最多刷新一次。
+func (n *NotificationAction) reloadNotificationPage(ctx context.Context, page *rod.Page, commentID string, reloaded *bool) error {
+	*reloaded = true
+	logrus.Infof("通知页状态未含目标评论，刷新重试: comment=%s", commentID)
+	if err := page.Reload(); err != nil {
+		return fmt.Errorf("刷新通知页失败: %w", err)
+	}
+	humanize.Delay(ctx, humanize.AfterNavigate)
+	return nil
 }
 
 // verifyReplyTarget 用输入框的 placeholder 核对回复对象。
